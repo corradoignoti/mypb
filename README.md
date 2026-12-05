@@ -146,7 +146,9 @@ buttons). Two tabs:
 
 `about.html` and `privacy.html` are linked from the footer.
 `privacy-ios.html` is the privacy policy of the iOS app (its App Store
-privacy policy URL); keep it in sync with the app's in-app Privacy screen.
+privacy policy URL) and `privacy-android.html` that of the Android app (its
+Google Play privacy policy URL); keep each in sync with its app's in-app
+Privacy screen.
 The app is
 installable (manifest + service worker); a dismissible banner prompts
 "Aggiungi a Home" on supported browsers, with manual instructions on iOS
