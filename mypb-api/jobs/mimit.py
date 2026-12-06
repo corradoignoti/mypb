@@ -1,0 +1,120 @@
+"""Download and parse MIMIT CSV files.
+
+Format (daily files and the quarterly archive alike):
+  line 1: banner "Estrazione del yyyy-mm-dd"
+  line 2: pipe-separated header
+  line 3+: pipe-separated rows, no quoting (the data contains stray `"`,
+           hence csv.QUOTE_NONE)
+"""
+import csv
+import re
+import urllib.request
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+
+BASE_URL = "https://www.mimit.gov.it/images/exportCSV"
+DAILY_FILES = ("anagrafica_impianti_attivi.csv", "prezzo_alle_8.csv")
+
+ANAGRAFICA_COLUMNS = [
+    "idImpianto", "Gestore", "Bandiera", "Tipo Impianto", "Nome Impianto",
+    "Indirizzo", "Comune", "Provincia", "Latitudine", "Longitudine",
+]
+PREZZI_COLUMNS = ["idImpianto", "descCarburante", "prezzo", "isSelf", "dtComu"]
+
+
+def download(url, dest_path, timeout=120):
+    req = urllib.request.Request(url, headers={"User-Agent": "mypb-jobs"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest_path, "wb") as out:
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            out.write(chunk)
+
+
+def banner_date(banner):
+    """'Estrazione del 2026-11-21' -> date(2026, 11, 21), or None."""
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", banner or "")
+    return date(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def read_csv(path, expected_columns):
+    """Return (banner, rows): rows are lists padded/truncated to the header width.
+
+    Raises ValueError if the header is not the expected one.
+    """
+    with open(path, newline="", encoding="utf-8") as f:
+        banner = f.readline().strip()
+        reader = csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE)
+        header = [c.strip() for c in next(reader)]
+        if header != expected_columns:
+            raise ValueError(f"{path}: unexpected header {header}")
+        n = len(header)
+        rows = [(row + [None] * n)[:n] for row in reader if row]
+    return banner, rows
+
+
+def to_int(s):
+    try:
+        return int(s.strip())
+    except (AttributeError, ValueError):
+        return None
+
+
+def to_float(s):
+    try:
+        return float(s.strip())
+    except (AttributeError, ValueError):
+        return None
+
+
+def to_decimal(s):
+    try:
+        return Decimal(s.strip())
+    except (AttributeError, InvalidOperation):
+        return None
+
+
+def to_timestamp(s):
+    """'26/06/2026 19:00:20' -> datetime, or None."""
+    try:
+        return datetime.strptime(s.strip(), "%d/%m/%Y %H:%M:%S")
+    except (AttributeError, ValueError):
+        return None
+
+
+def parse_prezzi(rows):
+    """Return (records, skipped): records are
+    (id_impianto, carburante, is_self, prezzo, dt_comu) tuples with real types;
+    skipped counts rows with an invalid value (they would not fit the schema).
+    """
+    good, skipped = [], 0
+    for id_, carb, prezzo, is_self, dt in rows:
+        rec = (
+            to_int(id_),
+            (carb or "").strip(),
+            {"0": False, "1": True}.get((is_self or "").strip()),
+            to_decimal(prezzo),
+            to_timestamp(dt),
+        )
+        # numeric(6,3) holds < 1000; a price outside (0, 1000) is a data error
+        if rec[0] is None or not rec[1] or None in rec[2:] or not 0 < rec[3] < 1000:
+            skipped += 1
+            continue
+        good.append(rec)
+    return good, skipped
+
+
+def parse_anagrafica(rows):
+    """Return (records, skipped): records are the 10 anagrafica columns with
+    id as int and coordinates as float (None when not a number). Text columns
+    are kept exactly as in the CSV, as the SQLite importer did.
+    """
+    good, skipped = [], 0
+    for row in rows:
+        id_ = to_int(row[0])
+        if id_ is None:
+            skipped += 1
+            continue
+        good.append((id_, *row[1:8], to_float(row[8]), to_float(row[9])))
+    return good, skipped

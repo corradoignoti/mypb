@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 MyPB finds nearby Italian fuel stations (impianti) and compares prices. Two independent parts:
 
-- `mypb-api/` — single-file Flask API (`app.py`) over a SQLite db `mypb.db`, Swagger docs via flasgger at `/apidocs/`.
+- `mypb-api/` — single-file Flask API (`app.py`) over a SQLite db `mypb.db`, Swagger docs via flasgger at `/apidocs/`. Being migrated to PostgreSQL: the batch jobs in `mypb-api/jobs/` already load it (schema in `mypb-api/migrations/`); the API still reads SQLite until its endpoints are ported.
 - `frontend/` — plain HTML/CSS/JS PWA, no build step, no framework. Italian UI, Material Design 3 styling, Leaflet/OpenStreetMap map, Nominatim for address geocoding.
 
 No test suite, linter, or formatter is configured.
@@ -14,14 +14,19 @@ No test suite, linter, or formatter is configured.
 ## Commands
 
 ```bash
-./dev.sh                              # API on :5000 (Flask debug/auto-reload) + frontend on :8000 (FRONTEND_PORT to override); creates mypb-api/.venv if missing
+./dev.sh                              # PostgreSQL (compose service db) + migrations, API on :5000 (Flask debug/auto-reload), frontend on :8000 (FRONTEND_PORT to override); creates mypb-api/.venv if missing
+
+# PostgreSQL jobs (run from mypb-api/, need DATABASE_URL; dev: postgresql://mypb:mypb-dev@127.0.0.1:5432/mypb)
+python -m jobs.daily [--source-dir DIR]   # download CSVs, migrate, import_correnti, append_storico, manutenzione
+python -m jobs.append_storico <csv> [--fonte archivio] [--force]   # one day into prezzi_storico (skips days already loaded)
 
 # Data (run from mypb-api/)
 ./download_mimit_csv.sh               # fetch prezzo_alle_8.csv + anagrafica_impianti_attivi.csv from mimit.gov.it into source-files/
 ./import_source_files.sh              # rebuild mypb.db from source-files/*.csv (each CSV -> table of same name, full replace)
 
 # Docker
-docker compose up -d --build          # api on host :9050, frontend on host :9080; requires mypb-api/mypb.db to exist and API_BASE_URL in .env
+docker compose up -d --build          # db (127.0.0.1:5432), api on host :9050, frontend on host :9080; requires mypb-api/mypb.db, API_BASE_URL and POSTGRES_PASSWORD in .env
+docker compose run --rm api python -m jobs.daily   # daily job (cron on the host)
 ```
 
 ## Architecture notes
@@ -32,5 +37,6 @@ docker compose up -d --build          # api on host :9050, frontend on host :908
 - **`/aroundme` flow:** bounding-box prefilter in SQL (~111 km/degree), then exact haversine filter in Python. With `sort=price`, it takes the min price per station for the given `fuel` (optionally filtered by `self`), sorts priced stations by price with distance as a tie-breaker (two stable sorts), and always puts stations without a price last regardless of `order`.
 - **API responses use camelCase keys** mapped from db column names in `row_to_impianto()`; the frontend relies on these names.
 - **Frontend API base URL** comes from `window.APP_CONFIG.apiBase` in `frontend/config.js`. In Docker, `docker-entrypoint.d/40-envsubst-config.sh` regenerates `config.js` from `config.js.template` using `API_BASE_URL` at container startup. That URL is called from the browser, so it must be publicly reachable (not `http://api:5000`).
+- **PostgreSQL schema** (`mypb-api/migrations/NNN_*.sql`, applied in order by `jobs.migrate`; never edit an applied file, add a new one): typed snake_case columns, unlike SQLite. `prezzi_storico` has one row per day per (impianto, carburante, is_self), range-partitioned by month (`prezzi_storico_YYYY_MM`, created by `jobs.storico.ensure_partition`, dropped after 13 months by `jobs.manutenzione`); `storico_snapshot` lists the loaded days, so a missing day means no data. `jobs.db.connect()` uses autocommit: wrap multi-statement writes in `with conn.transaction()`.
 - **Service worker** (`sw.js`) does no caching; it exists only to meet PWA installability criteria.
 - When changing API parameters or response shape, update the flasgger YAML docstring on the endpoint, the module docstring in `app.py`, and the API section of `README.md`.
