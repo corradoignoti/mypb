@@ -51,8 +51,30 @@ cd mypb-api
 ## PostgreSQL and price history
 
 The data is moving from SQLite to PostgreSQL, which also keeps one year of
-daily price history per station. During the transition the API still reads
-`mypb.db`; the batch jobs in `mypb-api/jobs/` already load PostgreSQL.
+daily price history per station. The batch jobs in `mypb-api/jobs/` load
+PostgreSQL; `/gestore/<id>/storico` always reads it. `/status`, `/gestore`
+and `/aroundme` read the database chosen by `DB_BACKEND` (`sqlite`, the
+default, or `postgres`): both give byte-identical responses on the same data,
+so apps already installed see no change.
+
+Switching the API to PostgreSQL:
+
+```bash
+# 1. load the same MIMIT files into both databases (from mypb-api/)
+./download_mimit_csv.sh && ./import_source_files.sh
+python -m jobs.import_correnti source-files
+# 2. compare every /gestore and a sample of /aroundme and /status: must print "0 differences"
+python scripts/compare_backends.py
+# 3. set DB_BACKEND=postgres in .env, then: docker compose up -d api
+#    rollback: DB_BACKEND=sqlite, docker compose up -d api
+```
+
+In Docker, step 2 is `docker compose run --rm api python scripts/compare_backends.py`
+(the container sees `mypb.db` through its mount).
+
+To reproduce SQLite's answers exactly, `impianti` and `prezzi_correnti` keep
+the CSV text of the values returned as strings (`*_testo` columns) and the
+CSV row order (`riga`, used to order ties).
 
 Tables (schema in `mypb-api/migrations/`, applied by `python -m jobs.migrate`):
 

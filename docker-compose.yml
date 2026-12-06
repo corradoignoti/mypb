@@ -26,7 +26,11 @@ services:
       # mypb.db lives on the host, not in the image — swap it without a rebuild
       - ./mypb-api/mypb.db:/app/mypb.db:ro
     environment:
-      # used by the batch jobs (python -m jobs.daily); the API moves to it later
+      # sqlite (mypb.db, default) or postgres: where /status, /gestore and
+      # /aroundme read from. Switch only after scripts/compare_backends.py
+      # reports 0 differences; set back to sqlite to roll back.
+      DB_BACKEND: ${DB_BACKEND:-sqlite}
+      # batch jobs, /gestore/<id>/storico, and the API when DB_BACKEND=postgres
       DATABASE_URL: postgresql://mypb:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/mypb
     depends_on:
       db:

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 MyPB finds nearby Italian fuel stations (impianti) and compares prices. Two independent parts:
 
-- `mypb-api/` — single-file Flask API (`app.py`) over a SQLite db `mypb.db`, Swagger docs via flasgger at `/apidocs/`. Being migrated to PostgreSQL: the batch jobs in `mypb-api/jobs/` already load it (schema in `mypb-api/migrations/`); the API still reads SQLite for the existing endpoints, while `/gestore/<id>/storico` and the `storicoDal`/`storicoAl` fields of `/status` read PostgreSQL through a lazily created `psycopg_pool` pool (`pg_pool()` in `app.py`).
+- `mypb-api/` — single-file Flask API (`app.py`) over a SQLite db `mypb.db`, Swagger docs via flasgger at `/apidocs/`. Being migrated to PostgreSQL: the batch jobs in `mypb-api/jobs/` already load it (schema in `mypb-api/migrations/`); `/status`, `/gestore` and `/aroundme` read SQLite or PostgreSQL according to `DB_BACKEND` (`sqlite` default | `postgres`), through the `load_*()` functions in `app.py`, which must return identical values on both backends (`scripts/compare_backends.py` diffs every response byte for byte). `/gestore/<id>/storico` and the `storicoDal`/`storicoAl` fields of `/status` always read PostgreSQL through a lazily created `psycopg_pool` pool (`pg_pool()`).
 - `frontend/` — plain HTML/CSS/JS PWA, no build step, no framework. Italian UI, Material Design 3 styling, Leaflet/OpenStreetMap map, Nominatim for address geocoding.
 
 No test suite, linter, or formatter is configured.
@@ -19,6 +19,7 @@ No test suite, linter, or formatter is configured.
 # PostgreSQL jobs (run from mypb-api/, need DATABASE_URL; dev: postgresql://mypb:mypb-dev@127.0.0.1:5432/mypb)
 python -m jobs.daily [--source-dir DIR]   # download CSVs, migrate, import_correnti, append_storico, manutenzione
 python -m jobs.append_storico <csv> [--fonte archivio] [--force]   # one day into prezzi_storico (skips days already loaded)
+python scripts/compare_backends.py      # SQLite vs PostgreSQL responses of /status, /gestore, /aroundme: must report 0 differences before DB_BACKEND=postgres
 python -m jobs.backfill_storico [--dal D] [--al D] [--archivio-dir DIR]   # history from MIMIT quarterly archives (default last 365 days; re-runnable)
 
 # Data (run from mypb-api/)
@@ -38,6 +39,6 @@ docker compose run --rm api python -m jobs.daily   # daily job (cron on the host
 - **`/aroundme` flow:** bounding-box prefilter in SQL (~111 km/degree), then exact haversine filter in Python. With `sort=price`, it takes the min price per station for the given `fuel` (optionally filtered by `self`), sorts priced stations by price with distance as a tie-breaker (two stable sorts), and always puts stations without a price last regardless of `order`.
 - **API responses use camelCase keys** mapped from db column names in `row_to_impianto()`; the frontend relies on these names.
 - **Frontend API base URL** comes from `window.APP_CONFIG.apiBase` in `frontend/config.js`. In Docker, `docker-entrypoint.d/40-envsubst-config.sh` regenerates `config.js` from `config.js.template` using `API_BASE_URL` at container startup. That URL is called from the browser, so it must be publicly reachable (not `http://api:5000`).
-- **PostgreSQL schema** (`mypb-api/migrations/NNN_*.sql`, applied in order by `jobs.migrate`; never edit an applied file, add a new one): typed snake_case columns, unlike SQLite. `prezzi_storico` has one row per day per (impianto, carburante, is_self), range-partitioned by month (`prezzi_storico_YYYY_MM`, created by `jobs.storico.ensure_partition`, dropped after 13 months by `jobs.manutenzione`); `storico_snapshot` lists the loaded days, so a missing day means no data. `jobs.db.connect()` uses autocommit: wrap multi-statement writes in `with conn.transaction()`.
+- **PostgreSQL schema** (`mypb-api/migrations/NNN_*.sql`, applied in order by `jobs.migrate`; never edit an applied file, add a new one): typed snake_case columns, unlike SQLite; `impianti`/`prezzi_correnti` also keep the CSV text of values the API returns as strings (`*_testo`) and the CSV order (`riga`, the tie-breaker SQLite used implicitly), so the mobile apps already shipped get byte-identical `/v1` responses. `prezzi_storico` has one row per day per (impianto, carburante, is_self), range-partitioned by month (`prezzi_storico_YYYY_MM`, created by `jobs.storico.ensure_partition`, dropped after 13 months by `jobs.manutenzione`); `storico_snapshot` lists the loaded days, so a missing day means no data. `jobs.db.connect()` uses autocommit: wrap multi-statement writes in `with conn.transaction()`.
 - **Service worker** (`sw.js`) does no caching; it exists only to meet PWA installability criteria.
 - When changing API parameters or response shape, update the flasgger YAML docstring on the endpoint, the module docstring in `app.py`, and the API section of `README.md`.

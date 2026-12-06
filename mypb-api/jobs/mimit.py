@@ -8,6 +8,7 @@ Format (daily files and the quarterly archive alike):
            stray `"`, hence csv.QUOTE_NONE)
 """
 import csv
+import math
 import re
 import urllib.request
 from datetime import date, datetime
@@ -70,17 +71,21 @@ def to_int(s):
 
 
 def to_float(s):
+    """Finite float, or None (also for 'nan'/'inf')."""
     try:
-        return float(s.strip())
+        f = float(s.strip())
     except (AttributeError, ValueError):
         return None
+    return f if math.isfinite(f) else None
 
 
 def to_decimal(s):
+    """Finite Decimal, or None."""
     try:
-        return Decimal(s.strip())
+        d = Decimal(s.strip())
     except (AttributeError, InvalidOperation):
         return None
+    return d if d.is_finite() else None
 
 
 def to_timestamp(s):
@@ -93,20 +98,25 @@ def to_timestamp(s):
 
 def parse_prezzi(rows):
     """Return (records, skipped): records are
-    (id_impianto, carburante, is_self, prezzo, dt_comu) tuples with real types;
-    skipped counts rows with an invalid value (they would not fit the schema).
+    (id_impianto, carburante, is_self, prezzo, dt_comu, prezzo_testo, dt_comu_testo):
+    real types first, then the CSV text of prezzo and dtComu. carburante is
+    kept exactly as in the CSV (the API matches `fuel` against it, as on
+    SQLite). skipped counts rows with an invalid value (they would not fit
+    the schema).
     """
     good, skipped = [], 0
     for id_, carb, prezzo, is_self, dt in rows:
         rec = (
             to_int(id_),
-            (carb or "").strip(),
+            carb,
             {"0": False, "1": True}.get((is_self or "").strip()),
             to_decimal(prezzo),
             to_timestamp(dt),
+            prezzo,
+            dt,
         )
         # numeric(6,3) holds < 1000; a price outside (0, 1000) is a data error
-        if rec[0] is None or not rec[1] or None in rec[2:] or not 0 < rec[3] < 1000:
+        if rec[0] is None or not (carb or "").strip() or None in rec[2:5] or not 0 < rec[3] < 1000:
             skipped += 1
             continue
         good.append(rec)
@@ -115,8 +125,9 @@ def parse_prezzi(rows):
 
 def parse_anagrafica(rows):
     """Return (records, skipped): records are the 10 anagrafica columns with
-    id as int and coordinates as float (None when not a number). Text columns
-    are kept exactly as in the CSV, as the SQLite importer did.
+    id as int and coordinates as float (None when not a finite number), then
+    the CSV text of latitudine and longitudine. Text columns are kept exactly
+    as in the CSV, as the SQLite importer did.
     """
     good, skipped = [], 0
     for row in rows:
@@ -124,5 +135,5 @@ def parse_anagrafica(rows):
         if id_ is None:
             skipped += 1
             continue
-        good.append((id_, *row[1:8], to_float(row[8]), to_float(row[9])))
+        good.append((id_, *row[1:8], to_float(row[8]), to_float(row[9]), row[8], row[9]))
     return good, skipped
