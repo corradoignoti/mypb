@@ -13,11 +13,13 @@ from jobs.db import connect
 from jobs.storico import ensure_partition
 
 
-def append_storico(conn, csv_path, fonte="giornaliero", force=False):
-    banner, rows = mimit.read_csv(csv_path, mimit.PREZZI_COLUMNS)
+def append_storico(conn, csv_path, fonte="giornaliero", force=False, name=None):
+    """csv_path: a file path, or an open text stream (then pass name for messages)."""
+    csv_name = name or csv_path
+    banner, rows = mimit.read_csv(csv_path, mimit.PREZZI_COLUMNS, name=csv_name)
     giorno = mimit.banner_date(banner)
     if giorno is None:
-        raise ValueError(f"{csv_path}: no date in banner {banner!r}")
+        raise ValueError(f"{csv_name}: no date in banner {banner!r}")
 
     already = conn.execute(
         "SELECT 1 FROM storico_snapshot WHERE data = %s", (giorno,)
@@ -28,7 +30,7 @@ def append_storico(conn, csv_path, fonte="giornaliero", force=False):
 
     prezzi, skipped = mimit.parse_prezzi(rows)
     if not prezzi:
-        raise RuntimeError(f"{csv_path}: no valid rows")
+        raise RuntimeError(f"{csv_name}: no valid rows")
 
     conflict = (
         "DO UPDATE SET prezzo = EXCLUDED.prezzo, dt_comu = EXCLUDED.dt_comu"

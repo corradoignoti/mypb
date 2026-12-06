@@ -73,13 +73,22 @@ python -m jobs.migrate                      # apply pending migrations
 python -m jobs.import_correnti [dir]        # replace impianti + prezzi_correnti
 python -m jobs.append_storico <csv> [--fonte archivio] [--force]   # add one day to the history
 python -m jobs.manutenzione [--dry-run]     # create next partitions, drop expired ones
+python -m jobs.backfill_storico [--dal D] [--al D] [--archivio-dir DIR]   # fill the history from the MIMIT archive
 ```
 
 `append_storico` skips a day already loaded, so every job can be re-run.
 The MIMIT quarterly archive
 (`https://opendatacarburanti.mise.gov.it/categorized/prezzo_alle_8/{YYYY}/{YYYY}_{Q}_tr.tar.gz`)
-holds one `prezzo_alle_8-YYYYMMDD.csv` per day in the same format, so its
-files can be loaded with `append_storico --fonte archivio`.
+holds one `prezzo_alle_8-YYYYMMDD.csv` per day in the same format.
+`jobs.backfill_storico` downloads the quarters covering `--dal`..`--al`
+(default: the last 365 days), loads the days not yet in `storico_snapshot`
+straight from the archives, and lists the days still missing. A quarter is
+published only after it ends (404 until then, reported and skipped): re-run
+the backfill then to fill it. In Docker:
+
+```bash
+docker compose run --rm api python -m jobs.backfill_storico
+```
 
 `./dev.sh` starts the `db` service and applies the migrations; locally,
 `DATABASE_URL` is `postgresql://mypb:mypb-dev@127.0.0.1:5432/mypb` unless
@@ -97,6 +106,31 @@ Full registry data + all fuel prices for one station.
 
 ```bash
 curl "http://localhost:5000/gestore/59183"
+```
+
+### `GET /gestore/<id_impianto>/storico`
+
+Daily price history of one station, with statistics, read from PostgreSQL
+(`DATABASE_URL`; `503` when it is not configured or unreachable). Full
+contract for the apps: [MyPB – Storico prezzi: piano e contratto API v1](https://claude.ai/artifact/4STdTAeXoVjF7KVDweVux5).
+
+| param | required | default | notes |
+|-------|----------|---------|-------|
+| `periodo` | no | `anno` | rolling window ending today (Europe/Rome): `settimana` (7 days), `mese` (30), `anno` (365), or `custom` |
+| `dal`, `al` | only with `custom` | — | `yyyy-mm-dd`, `today - 365 days <= dal <= al <= today`; rejected with other periods |
+| `fuel` | no | — | exact `descCarburante` |
+| `self` | no | — | `0` (servito) / `1` (self) |
+
+One series per (`carburante`, `isSelf`) seen in the period, with one point
+per day (`prezzo` is a number, or `null` on days without data) and
+`statistiche`: `min`/`max` with the first day they occur (`dataMin`,
+`dataMax`), `media` of the days with data, `primo`, `ultimo`,
+`variazioneAssoluta` (`ultimo - primo`), `variazionePerc` (2 decimals),
+`giorniConDati`, `giorniTotali`. `serie` is empty when the station has no
+history in the period; `404` for an unknown station.
+
+```bash
+curl "http://localhost:5000/v1/gestore/3464/storico?periodo=mese&fuel=Benzina&self=1"
 ```
 
 ### `GET /aroundme`
@@ -145,6 +179,9 @@ Prices update status, shown in the frontend footer.
   the CSV banner line (`Estrazione del ...`)
 - `dataImportazione` — ISO 8601 UTC timestamp of the import into `mypb.db`
 - `ultimaComunicazione` — most recent `dtComu` among the prices
+- `storicoDal`, `storicoAl` — first and last day of price history
+  (`yyyy-mm-dd`, from PostgreSQL), `null` when there is none or PostgreSQL
+  is unavailable
 
 The first two come from the `import_info` table written by
 `import_source_files.sh`; they are `null` for a db imported before that
