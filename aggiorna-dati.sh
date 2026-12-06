@@ -19,12 +19,14 @@ set -euo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
 cd "$(dirname "$0")"
 
-# no overlapping runs (flock is part of util-linux, present on Linux servers)
+# one database job at a time: this script and recupera-storico.sh share the
+# lock; wait up to an hour for the other one instead of skipping the day
+# (flock is part of util-linux, present on Linux servers)
 if command -v flock >/dev/null 2>&1; then
-    exec 9>/tmp/mypb-aggiorna-dati.lock
-    if ! flock -n 9; then
-        echo "aggiorna-dati: already running, exiting"
-        exit 0
+    exec 9>/tmp/mypb-db-jobs.lock
+    if ! flock -w 3600 9; then
+        echo "aggiorna-dati: another database job still running after 1 hour, exiting" >&2
+        exit 1
     fi
 else
     echo "aggiorna-dati: warning: flock not found, no protection against overlapping runs" >&2

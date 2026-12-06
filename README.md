@@ -325,6 +325,20 @@ into SQLite (`import_source_files.sh`) and PostgreSQL (`jobs.daily
 MIMIT CSV, keeping the previous files, so a bad download never reaches the
 databases. The log ends with `== ... end` after a successful run.
 
+Weekly history backfill, also from cron:
+
+```cron
+0 10 * * 1 /path/to/mypb/recupera-storico.sh >> /path/to/mypb/recupera-storico.log 2>&1
+```
+
+`recupera-storico.sh` runs `jobs.backfill_storico` for the last 365 days.
+Days already loaded are skipped, so it only loads data once MIMIT publishes
+the quarterly archive covering a gap: the days of the quarter in progress
+before the daily job started fill by themselves within a week of the
+publication. Archives are kept in `archivio-mimit/` (downloaded once, deleted
+after 400 days). It shares a lock with `aggiorna-dati.sh`: either waits up to
+an hour for the other instead of writing at the same time.
+
 ### Backups
 
 `backup-db.sh [dest_dir]` dumps PostgreSQL (`pg_dump`, custom format,

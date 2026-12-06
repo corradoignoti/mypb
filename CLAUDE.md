@@ -29,6 +29,7 @@ python -m jobs.backfill_storico [--dal D] [--al D] [--archivio-dir DIR]   # hist
 # Docker
 docker compose up -d --build          # db (127.0.0.1:5432), api on host :9050, frontend on host :9080; requires mypb-api/mypb.db, API_BASE_URL and POSTGRES_PASSWORD in .env
 ./aggiorna-dati.sh                    # daily update (cron on the host): download CSVs once -> SQLite import -> jobs.daily --source-dir -> backup-db.sh; stops at the first failing step
+./recupera-storico.sh                 # weekly cron: jobs.backfill_storico (last 365 days) with archives cached in archivio-mimit/; shares /tmp/mypb-db-jobs.lock with aggiorna-dati.sh (each waits up to 1h for the other)
 ./backup-db.sh [dest_dir]             # pg_dump to backups/, deletes dumps older than BACKUP_DAYS=3 days, verified with pg_restore --list; restore steps in the script header (recreate the db, then pg_restore: --clean fails on partitions)
 ```
 
