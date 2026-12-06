@@ -149,7 +149,10 @@ per day (`prezzo` is a number, or `null` on days without data) and
 `dataMax`), `media` of the days with data, `primo`, `ultimo`,
 `variazioneAssoluta` (`ultimo - primo`), `variazionePerc` (2 decimals),
 `giorniConDati`, `giorniTotali`. `serie` is empty when the station has no
-history in the period; `404` for an unknown station.
+history in the period; `404` for an unknown station. `giorniDisponibili` is
+the number of days of the period present in the history for any station:
+`0` means there is no MIMIT data for the period yet (e.g. a quarter the
+archive has not published), as opposed to a station without prices.
 
 ```bash
 curl "http://localhost:5000/v1/gestore/3464/storico?periodo=mese&fuel=Benzina&self=1"

@@ -327,6 +327,7 @@ const storicoEl = {
   status: document.getElementById("storicoStatus"),
   body: document.getElementById("storicoBody"),
   fuel: document.getElementById("storicoFuel"),
+  fuelField: document.querySelector("#storico .storico-fuel"),
   custom: document.getElementById("storicoCustom"),
   dal: document.getElementById("storicoDal"),
   al: document.getElementById("storicoAl"),
@@ -455,14 +456,19 @@ function showStoricoMessage(msg, isError = false) {
 function renderStorico() {
   const serie = storico.data.serie || [];
   if (!serie.length) {
-    const dal = pricesStatusData && parseItalianOrIsoDate(pricesStatusData.storicoDal);
+    // giorniDisponibili = 0: no MIMIT data at all for the period (e.g. a
+    // quarter not yet published), not a station without prices
     showStoricoMessage(
-      "Nessun prezzo registrato per questo impianto nel periodo scelto." +
-        (dal ? ` Lo storico è disponibile dal ${dal.toLocaleDateString("it-IT")}.` : "")
+      storico.data.giorniDisponibili === 0
+        ? "Per questo periodo i prezzi MIMIT non sono ancora disponibili: " +
+            "l'archivio storico viene pubblicato a fine trimestre."
+        : "Nessun prezzo registrato per questo impianto nel periodo scelto."
     );
     storicoEl.fuel.replaceChildren();
+    storicoEl.fuelField.classList.add("hidden");
     return;
   }
+  storicoEl.fuelField.classList.remove("hidden");
 
   const fuels = [...new Set(serie.map((s) => s.carburante))].sort(compareFuels);
   if (!fuels.includes(storico.fuel)) storico.fuel = fuels[0];
@@ -1006,15 +1012,12 @@ if ("serviceWorker" in navigator) {
 })();
 
 // ---- prices update status (footer) ----
-let pricesStatusData = null; // /status response, also used by the price history
-
 (async function loadPricesStatus() {
   const el = document.getElementById("pricesStatus");
   try {
     const res = await fetch(`${apiBase()}/status`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    pricesStatusData = data;
 
     const parts = [];
     const estrazione = parseItalianOrIsoDate(data.dataEstrazione);
