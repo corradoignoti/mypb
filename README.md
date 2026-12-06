@@ -241,7 +241,11 @@ buttons). Two tabs:
   Usa posizione, Carburante); "Ricerca avanzata" reveals Lat/Lon, Raggio,
   Ordina per, Ordine, Tipo. Results show as a table (tap a row for
   details) or an OpenStreetMap/Leaflet map with numbered pins. Numbers
-  display with Italian decimal notation (`1,959`).
+  display with Italian decimal notation (`1,959`). Above the results, an
+  **Il più economico in zona** card highlights the cheapest station for
+  the search (lowest price, ties to the nearest, as in the mobile apps;
+  none with alphabetical sort): clicking it opens the station's details in
+  the table view, or its popup in the map view, where its pin is green.
 - **Cerca gestore** — look up a single station by `idImpianto`. Its
   **Andamento prezzi** section charts the price history from
   `/gestore/<id>/storico` with [Chart.js](https://www.chartjs.org/) (loaded

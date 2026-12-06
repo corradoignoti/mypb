@@ -124,6 +124,21 @@
 
       <p id="aroundmeStatus" class="status"></p>
 
+      <!-- "Il più economico in zona": the cheapest result, as in the mobile apps -->
+      <div id="cheapestCard" class="cheapest-card hidden" role="button" tabindex="0">
+        <div class="cheapest-text">
+          <p class="cheapest-label">
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+              <path fill="currentColor" d="M21.41 11.58l-9-9A2 2 0 0 0 11 2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 .59 1.42l9 9a2 2 0 0 0 2.82 0l7-7a2 2 0 0 0 0-2.84zM6.5 8A1.5 1.5 0 1 1 8 6.5 1.5 1.5 0 0 1 6.5 8z"/>
+            </svg>
+            Il più economico in zona
+          </p>
+          <p class="cheapest-name"></p>
+          <p class="cheapest-details"></p>
+        </div>
+        <p class="cheapest-price"></p>
+      </div>
+
       <div class="view-toggle">
         <button type="button" class="view-btn active" data-view="table">Tabella</button>
         <button type="button" class="view-btn" data-view="map">Mappa</button>

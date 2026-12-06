@@ -20,6 +20,14 @@
   /* Price history chart: series colors are fixed per entity (self is always
      slot 1, servito slot 2 of the validated categorical palette, each stepped
      for its mode); grid/axis are hairline inks one step off the surface. */
+  /* "Il più economico" highlight (the mobile apps' green): pin on the map
+     (always on light map tiles), label text and card background, each
+     checked for contrast: white pin number 5:1, label 6.2:1 on the card */
+  --cheapest-pin: #15803d;
+  --cheapest-text: #166534;
+  --cheapest-container: #e4f3e9;
+  --cheapest-border: #15803d;
+
   --series-self: #257de0;
   --series-servito: #f47230;
   --chart-grid: #e7e7e7;
@@ -63,6 +71,10 @@
     --warning: #ffcb66;
     --warning-container: #4d3800;
     --on-warning-container: #ffe8b3;
+
+    --cheapest-text: #4ade80;
+    --cheapest-container: #1d3829;
+    --cheapest-border: #4ade80;
 
     --series-self: #338ced;
     --series-servito: #e76624;
@@ -802,3 +814,80 @@ img.brand-logo {
 }
 
 .storico-data table td { font-variant-numeric: tabular-nums; }
+
+/* ---- "Il più economico in zona" (aroundme) ---- */
+.cheapest-card {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 0.5rem 0 0.25rem;
+  padding: 0.9rem 1.1rem;
+  border-radius: var(--shape-md);
+  border: 1px solid var(--cheapest-border);
+  background: var(--cheapest-container);
+  box-shadow: var(--elevation-1);
+  cursor: pointer;
+  transition: box-shadow 0.15s ease;
+}
+
+.cheapest-card:hover { box-shadow: var(--elevation-2); }
+
+.cheapest-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cheapest-text { flex: 1; min-width: 0; }
+
+.cheapest-card p { margin: 0; }
+
+.cheapest-label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--cheapest-text);
+}
+
+.cheapest-name {
+  display: flex;
+  align-items: center;
+  margin-top: 0.3rem !important;
+  font-size: 1.05rem;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* the text in its own element: an ellipsis needs a block, not a flex item's text */
+.cheapest-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* the logo slot of the table is wider than the card needs */
+.cheapest-name .brand-slot {
+  width: auto;
+  margin-right: 0.5rem;
+  flex-shrink: 0;
+}
+
+.cheapest-details {
+  margin-top: 0.15rem !important;
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cheapest-price {
+  flex-shrink: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: var(--text);
+}
