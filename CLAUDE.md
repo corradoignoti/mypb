@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 MyPB finds nearby Italian fuel stations (impianti) and compares prices. Two independent parts:
 
-- `mypb-api/` — single-file Flask API (`app.py`) over a SQLite db `mypb.db`, Swagger docs via flasgger at `/apidocs/`. Being migrated to PostgreSQL: the batch jobs in `mypb-api/jobs/` already load it (schema in `mypb-api/migrations/`); the API still reads SQLite until its endpoints are ported.
+- `mypb-api/` — single-file Flask API (`app.py`) over a SQLite db `mypb.db`, Swagger docs via flasgger at `/apidocs/`. Being migrated to PostgreSQL: the batch jobs in `mypb-api/jobs/` already load it (schema in `mypb-api/migrations/`); the API still reads SQLite for the existing endpoints, while `/gestore/<id>/storico` and the `storicoDal`/`storicoAl` fields of `/status` read PostgreSQL through a lazily created `psycopg_pool` pool (`pg_pool()` in `app.py`).
 - `frontend/` — plain HTML/CSS/JS PWA, no build step, no framework. Italian UI, Material Design 3 styling, Leaflet/OpenStreetMap map, Nominatim for address geocoding.
 
 No test suite, linter, or formatter is configured.
@@ -19,6 +19,7 @@ No test suite, linter, or formatter is configured.
 # PostgreSQL jobs (run from mypb-api/, need DATABASE_URL; dev: postgresql://mypb:mypb-dev@127.0.0.1:5432/mypb)
 python -m jobs.daily [--source-dir DIR]   # download CSVs, migrate, import_correnti, append_storico, manutenzione
 python -m jobs.append_storico <csv> [--fonte archivio] [--force]   # one day into prezzi_storico (skips days already loaded)
+python -m jobs.backfill_storico [--dal D] [--al D] [--archivio-dir DIR]   # history from MIMIT quarterly archives (default last 365 days; re-runnable)
 
 # Data (run from mypb-api/)
 ./download_mimit_csv.sh               # fetch prezzo_alle_8.csv + anagrafica_impianti_attivi.csv from mimit.gov.it into source-files/

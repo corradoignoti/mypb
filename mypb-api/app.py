@@ -13,7 +13,20 @@ and under /v1/, used by the mobile apps; /v1/ must stay backward
 compatible once an app version has shipped):
   GET /status
       -> prices update status: MIMIT extraction date of prezzo_alle_8,
-         when it was imported, and the latest dtComu among the prices.
+         when it was imported, and the latest dtComu among the prices;
+         storicoDal/storicoAl: first and last day of price history
+         (from PostgreSQL; null when there is none or it is unreachable).
+
+  GET /gestore/<id_impianto>/storico?periodo=settimana|mese|anno|custom
+              &dal=<yyyy-mm-dd>&al=<yyyy-mm-dd>&fuel=<descCarburante>&self=0|1
+      -> daily price history of one impianto, read from PostgreSQL
+         (DATABASE_URL). One series per (carburante, isSelf), one point per
+         day of the period (prezzo null on days without data) and its
+         statistiche (min/max with their dates, media, primo, ultimo,
+         variazioneAssoluta, variazionePerc, giorniConDati, giorniTotali).
+         Periods are rolling windows ending today (Europe/Rome): settimana
+         7 days, mese 30, anno 365 (default); custom needs dal and al,
+         with today - 365 days <= dal <= al <= today.
 
   GET /gestore/<id_impianto>
       -> anagrafica row + all fuel prices for that impianto.
@@ -38,12 +51,22 @@ import math
 import os
 import re
 import sqlite3
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from flasgger import Swagger
 from flask import Flask, g, jsonify, request, send_from_directory
 from flask_cors import CORS
+from psycopg_pool import ConnectionPool
 
 DB_PATH = "mypb.db"
+DATABASE_URL = os.environ.get("DATABASE_URL")
+TZ = ZoneInfo("Europe/Rome")
+
+# /storico: days covered by each periodo, ending today; custom ranges may
+# start at most STORICO_MAX_GIORNI days before today
+PERIODI = {"settimana": 7, "mese": 30, "anno": 365}
+STORICO_MAX_GIORNI = 365
 LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logos")
 
 # lowercased, trimmed Bandiera -> file in LOGO_DIR (see logos/SOURCES.md)
@@ -82,6 +105,26 @@ def close_db(exception):
     db = getattr(g, "_db", None)
     if db is not None:
         db.close()
+
+
+_pg_pool = None
+
+
+def pg_pool():
+    """PostgreSQL connection pool, created on first use (i.e. after gunicorn
+    forks its workers); None when DATABASE_URL is not set."""
+    global _pg_pool
+    if _pg_pool is None and DATABASE_URL:
+        _pg_pool = ConnectionPool(
+            DATABASE_URL, min_size=1, max_size=4, open=True,
+            kwargs={"autocommit": True}, timeout=3,
+        )
+    return _pg_pool
+
+
+def oggi():
+    """Today's date in Italy (MIMIT data and users are Italian)."""
+    return datetime.now(TZ).date()
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
@@ -132,6 +175,14 @@ def status():
             ultimaComunicazione:
               type: string
               description: dtComu più recente tra i prezzi (gg/mm/aaaa hh:mm:ss)
+            storicoDal:
+              type: string
+              x-nullable: true
+              description: primo giorno con storico prezzi (aaaa-mm-gg)
+            storicoAl:
+              type: string
+              x-nullable: true
+              description: ultimo giorno con storico prezzi (aaaa-mm-gg)
     """
     db = get_db()
 
@@ -154,10 +205,24 @@ def status():
         "|| substr(dtComu, 12) DESC LIMIT 1"
     ).fetchone()
 
+    storico_dal = storico_al = None
+    try:
+        pool = pg_pool()
+        if pool is not None:
+            with pool.connection() as conn:
+                storico_dal, storico_al = conn.execute(
+                    "SELECT min(data), max(data) FROM storico_snapshot"
+                ).fetchone()
+    except Exception:
+        # /status must keep working without PostgreSQL
+        app.logger.exception("status: storico range unavailable")
+
     return jsonify({
         "dataEstrazione": data_estrazione,
         "dataImportazione": data_importazione,
         "ultimaComunicazione": row["dtComu"] if row else None,
+        "storicoDal": storico_dal.isoformat() if storico_dal else None,
+        "storicoAl": storico_al.isoformat() if storico_al else None,
     })
 
 
@@ -233,6 +298,233 @@ def gestore(id_impianto):
         for p in prezzi
     ]
     return jsonify(data)
+
+
+def periodo_range(args, today):
+    """(periodo, dal, al) from the query args, or raise ValueError(message)."""
+    periodo = args.get("periodo", "anno").lower()
+    dal_s, al_s = args.get("dal"), args.get("al")
+    if periodo in PERIODI:
+        if dal_s or al_s:
+            raise ValueError("dal and al are allowed only with periodo=custom")
+        return periodo, today - timedelta(days=PERIODI[periodo] - 1), today
+    if periodo != "custom":
+        raise ValueError("periodo must be one of: settimana, mese, anno, custom")
+    if not dal_s or not al_s:
+        raise ValueError("dal and al (yyyy-mm-dd) are required with periodo=custom")
+    try:
+        dal, al = date.fromisoformat(dal_s), date.fromisoformat(al_s)
+    except ValueError:
+        raise ValueError("dal and al must be dates in yyyy-mm-dd format")
+    if dal > al:
+        raise ValueError("dal must not be after al")
+    if al > today:
+        raise ValueError(f"al must not be after today ({today})")
+    if dal < today - timedelta(days=STORICO_MAX_GIORNI):
+        raise ValueError(
+            f"dal must not be before {today - timedelta(days=STORICO_MAX_GIORNI)} "
+            f"({STORICO_MAX_GIORNI} days ago)"
+        )
+    return periodo, dal, al
+
+
+def statistiche(punti, giorni_totali):
+    """Statistics of one series; punti = [(date, Decimal|None)] in date order."""
+    valori = [(d, p) for d, p in punti if p is not None]
+    stats = {
+        "min": None, "dataMin": None, "max": None, "dataMax": None,
+        "media": None, "primo": None, "ultimo": None,
+        "variazioneAssoluta": None, "variazionePerc": None,
+        "giorniConDati": len(valori), "giorniTotali": giorni_totali,
+    }
+    if not valori:
+        return stats
+    d_min, p_min = min(valori, key=lambda v: v[1])  # min/max keep the first day
+    d_max, p_max = max(valori, key=lambda v: v[1])
+    primo, ultimo = valori[0][1], valori[-1][1]
+    stats.update({
+        "min": float(p_min), "dataMin": d_min.isoformat(),
+        "max": float(p_max), "dataMax": d_max.isoformat(),
+        "media": round(float(sum(p for _, p in valori) / len(valori)), 3),
+        "primo": float(primo), "ultimo": float(ultimo),
+        "variazioneAssoluta": float(ultimo - primo),
+        "variazionePerc": round(float((ultimo - primo) / primo * 100), 2),
+    })
+    return stats
+
+
+@app.get("/gestore/<id_impianto>/storico")
+@app.get("/v1/gestore/<id_impianto>/storico")
+def storico(id_impianto):
+    """
+    Storico giornaliero dei prezzi di un impianto, con statistiche.
+    ---
+    tags:
+      - gestore
+    parameters:
+      - name: id_impianto
+        in: path
+        type: string
+        required: true
+        example: "59183"
+      - name: periodo
+        in: query
+        type: string
+        enum: [settimana, mese, anno, custom]
+        required: false
+        default: anno
+        description: >
+          finestra mobile che termina oggi (ora italiana): settimana = 7 giorni,
+          mese = 30, anno = 365; custom = da dal ad al
+      - name: dal
+        in: query
+        type: string
+        format: date
+        required: false
+        description: primo giorno (aaaa-mm-gg), solo e obbligatorio con periodo=custom; non prima di oggi - 365 giorni
+      - name: al
+        in: query
+        type: string
+        format: date
+        required: false
+        description: ultimo giorno (aaaa-mm-gg), solo e obbligatorio con periodo=custom; non dopo oggi
+      - name: fuel
+        in: query
+        type: string
+        required: false
+        description: descCarburante esatto (es. Benzina, Gasolio); assente = tutti
+      - name: self
+        in: query
+        type: string
+        enum: ["0", "1"]
+        required: false
+        description: 0 = servito, 1 = self; assente = entrambi
+    responses:
+      200:
+        description: >
+          Una serie per (carburante, isSelf) con un punto per ogni giorno del
+          periodo; prezzo null = nessun dato quel giorno. serie vuota se
+          l'impianto non ha storico nel periodo.
+        schema:
+          type: object
+          properties:
+            idImpianto: {type: string}
+            periodo: {type: string}
+            dal: {type: string, format: date}
+            al: {type: string, format: date}
+            serie:
+              type: array
+              items:
+                type: object
+                properties:
+                  carburante: {type: string}
+                  isSelf: {type: string}
+                  punti:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        data: {type: string, format: date}
+                        prezzo: {type: number, x-nullable: true}
+                  statistiche:
+                    type: object
+                    description: tutti null (tranne i conteggi) se la serie non ha dati
+                    properties:
+                      min: {type: number, x-nullable: true}
+                      dataMin: {type: string, format: date, x-nullable: true, description: primo giorno con il prezzo minimo}
+                      max: {type: number, x-nullable: true}
+                      dataMax: {type: string, format: date, x-nullable: true, description: primo giorno con il prezzo massimo}
+                      media: {type: number, x-nullable: true, description: media dei prezzi giornalieri dei soli giorni con dati}
+                      primo: {type: number, x-nullable: true}
+                      ultimo: {type: number, x-nullable: true}
+                      variazioneAssoluta: {type: number, x-nullable: true, description: ultimo - primo}
+                      variazionePerc: {type: number, x-nullable: true, description: (ultimo - primo) / primo * 100, 2 decimali}
+                      giorniConDati: {type: integer}
+                      giorniTotali: {type: integer}
+      400:
+        description: parametri non validi
+      404:
+        description: idImpianto non trovato
+      503:
+        description: database dello storico non disponibile
+    """
+    try:
+        periodo, dal, al = periodo_range(request.args, oggi())
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    fuel = request.args.get("fuel")
+    is_self = request.args.get("self")
+    if is_self is not None and is_self not in ("0", "1"):
+        return jsonify({"error": "self must be 0 or 1"}), 400
+
+    if not id_impianto.isdigit():
+        return jsonify({"error": "idImpianto not found"}), 404
+    id_int = int(id_impianto)
+
+    pool = pg_pool()
+    if pool is None:
+        return jsonify({"error": "price history is not available"}), 503
+
+    filtri, params = "", {"id": id_int, "dal": dal, "al": al}
+    if fuel:
+        filtri += " AND carburante = %(fuel)s"
+        params["fuel"] = fuel
+    if is_self is not None:
+        filtri += " AND is_self = %(self)s"
+        params["self"] = is_self == "1"
+
+    try:
+        with pool.connection() as conn:
+            if conn.execute(
+                "SELECT 1 FROM impianti WHERE id_impianto = %(id)s", params
+            ).fetchone() is None:
+                return jsonify({"error": "idImpianto not found"}), 404
+            # every (carburante, is_self) seen in the period x every day of
+            # the period; days without a row come back with prezzo NULL
+            rows = conn.execute(
+                "WITH serie AS ("
+                "  SELECT DISTINCT carburante, is_self FROM prezzi_storico"
+                "  WHERE id_impianto = %(id)s AND data BETWEEN %(dal)s AND %(al)s" + filtri +
+                "), giorni AS ("
+                "  SELECT d::date AS data FROM generate_series(%(dal)s::date, %(al)s::date, '1 day') d"
+                ") "
+                "SELECT s.carburante, s.is_self, g.data, p.prezzo "
+                "FROM serie s CROSS JOIN giorni g "
+                "LEFT JOIN prezzi_storico p ON p.id_impianto = %(id)s "
+                "  AND p.carburante = s.carburante AND p.is_self = s.is_self AND p.data = g.data "
+                "ORDER BY s.carburante, s.is_self, g.data",
+                params,
+            ).fetchall()
+    except Exception:
+        app.logger.exception("storico: query failed")
+        return jsonify({"error": "price history is not available"}), 503
+
+    giorni_totali = (al - dal).days + 1
+    serie = []
+    for carburante, self_flag, data, prezzo in rows:
+        if not serie or (serie[-1]["carburante"], serie[-1]["_self"]) != (carburante, self_flag):
+            serie.append({"carburante": carburante, "_self": self_flag, "_punti": []})
+        serie[-1]["_punti"].append((data, prezzo))
+
+    return jsonify({
+        "idImpianto": id_impianto,
+        "periodo": periodo,
+        "dal": dal.isoformat(),
+        "al": al.isoformat(),
+        "serie": [
+            {
+                "carburante": s["carburante"],
+                "isSelf": "1" if s["_self"] else "0",
+                "punti": [
+                    {"data": d.isoformat(), "prezzo": float(p) if p is not None else None}
+                    for d, p in s["_punti"]
+                ],
+                "statistiche": statistiche(s["_punti"], giorni_totali),
+            }
+            for s in serie
+        ],
+    })
 
 
 @app.get("/aroundme")

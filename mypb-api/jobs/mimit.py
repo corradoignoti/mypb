@@ -2,9 +2,10 @@
 
 Format (daily files and the quarterly archive alike):
   line 1: banner "Estrazione del yyyy-mm-dd"
-  line 2: pipe-separated header
-  line 3+: pipe-separated rows, no quoting (the data contains stray `"`,
-           hence csv.QUOTE_NONE)
+  line 2: header, "|"-separated (older archived files, e.g. 2025 Q4, use ";";
+          read_csv detects which one from the header)
+  line 3+: rows with the same separator, no quoting (the data contains
+           stray `"`, hence csv.QUOTE_NONE)
 """
 import csv
 import re
@@ -38,19 +39,26 @@ def banner_date(banner):
     return date(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
 
-def read_csv(path, expected_columns):
+def read_csv(source, expected_columns, name=None):
     """Return (banner, rows): rows are lists padded/truncated to the header width.
 
-    Raises ValueError if the header is not the expected one.
+    source is a file path or an open text stream (e.g. a member of a tar
+    archive wrapped in io.TextIOWrapper). Raises ValueError if the header
+    is not the expected one.
     """
-    with open(path, newline="", encoding="utf-8") as f:
-        banner = f.readline().strip()
-        reader = csv.reader(f, delimiter="|", quoting=csv.QUOTE_NONE)
-        header = [c.strip() for c in next(reader)]
-        if header != expected_columns:
-            raise ValueError(f"{path}: unexpected header {header}")
-        n = len(header)
-        rows = [(row + [None] * n)[:n] for row in reader if row]
+    if isinstance(source, str):
+        with open(source, newline="", encoding="utf-8") as f:
+            return read_csv(f, expected_columns, name=source)
+    banner = source.readline().strip()
+    header_line = source.readline()
+    # current files use "|"; archived files up to (at least) 2025 Q4 use ";"
+    delimiter = next((d for d in ("|", ";") if d in header_line), "|")
+    header = [c.strip() for c in header_line.rstrip("\r\n").split(delimiter)]
+    reader = csv.reader(source, delimiter=delimiter, quoting=csv.QUOTE_NONE)
+    if header != expected_columns:
+        raise ValueError(f"{name or 'csv'}: unexpected header {header}")
+    n = len(header)
+    rows = [(row + [None] * n)[:n] for row in reader if row]
     return banner, rows
 
 
