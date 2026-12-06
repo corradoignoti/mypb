@@ -8,6 +8,11 @@ Tables:
   prezzo_alle_8(idImpianto, descCarburante, prezzo, isSelf, dtComu)
   import_info(tableName, banner, importedAt)   -- written by the importer
 
+Data: /status, /gestore and /aroundme read SQLite (mypb.db) or PostgreSQL
+(DATABASE_URL) as set by DB_BACKEND=sqlite|postgres, with byte-identical
+responses (scripts/compare_backends.py checks it); /gestore/<id>/storico
+always reads PostgreSQL.
+
 Endpoints (each one is served both unprefixed, used by the web frontend,
 and under /v1/, used by the mobile apps; /v1/ must stay backward
 compatible once an app version has shipped):
@@ -47,20 +52,31 @@ compatible once an app version has shipped):
          bandieraLogo: the file name to fetch here, or null when the brand
          has no logo (clients then draw their own placeholder).
 """
+import atexit
 import math
 import os
 import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from flasgger import Swagger
 from flask import Flask, g, jsonify, request, send_from_directory
 from flask_cors import CORS
+from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 DB_PATH = "mypb.db"
 DATABASE_URL = os.environ.get("DATABASE_URL")
+# Where /status, /gestore and /aroundme read from: "sqlite" (mypb.db) or
+# "postgres" (DATABASE_URL). Both give byte-identical responses on the same
+# data (check with scripts/compare_backends.py); switching back is just this
+# variable. /gestore/<id>/storico always reads PostgreSQL.
+DB_BACKEND = os.environ.get("DB_BACKEND", "sqlite").strip().lower()
+if DB_BACKEND not in ("sqlite", "postgres"):
+    raise RuntimeError(f"DB_BACKEND must be 'sqlite' or 'postgres', not {DB_BACKEND!r}")
+if DB_BACKEND == "postgres" and not DATABASE_URL:
+    raise RuntimeError("DB_BACKEND=postgres requires DATABASE_URL")
 TZ = ZoneInfo("Europe/Rome")
 
 # /storico: days covered by each periodo, ending today; custom ranges may
@@ -81,6 +97,7 @@ BRAND_LOGOS = {
 }
 
 app = Flask(__name__)
+app.config["DB_BACKEND"] = DB_BACKEND
 CORS(app)  # allow frontend/ (served from another origin) to call the API
 app.config["SWAGGER"] = {"title": "MyPB API", "uiversion": 3}
 swagger = Swagger(app, template={
@@ -119,7 +136,154 @@ def pg_pool():
             DATABASE_URL, min_size=1, max_size=4, open=True,
             kwargs={"autocommit": True}, timeout=3,
         )
+        # close it before interpreter shutdown: left to __del__, its worker
+        # threads cannot be joined anymore (PythonFinalizationError on 3.14)
+        atexit.register(_pg_pool.close)
     return _pg_pool
+
+
+def pg_rows(sql, params=None):
+    """Run a PostgreSQL query; rows as dicts."""
+    with pg_pool().connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(sql, params)
+            return cur.fetchall()
+
+
+# ---- data access for /status, /gestore, /aroundme ---------------------------
+# Each function has a SQLite and a PostgreSQL implementation returning the
+# same values; rows use the SQLite column names, so row_to_impianto() and the
+# endpoints do not depend on the backend. On PostgreSQL the values returned
+# as strings come from the *_testo columns (the CSV text) and rows are
+# ordered by riga (the CSV order SQLite returned them in), so responses stay
+# byte-identical.
+
+PG_IMPIANTO_COLUMNS = (
+    'id_impianto::text AS "idImpianto", gestore AS "Gestore", bandiera AS "Bandiera", '
+    'tipo_impianto AS "Tipo Impianto", nome_impianto AS "Nome Impianto", '
+    'indirizzo AS "Indirizzo", comune AS "Comune", provincia AS "Provincia", '
+    'latitudine_testo AS "Latitudine", longitudine_testo AS "Longitudine"'
+)
+
+
+def pg_id(id_impianto):
+    """The int id for PostgreSQL, or None when SQLite's text match on
+    idImpianto would not find it (e.g. "059183", "abc")."""
+    if id_impianto.isdigit() and str(int(id_impianto)) == id_impianto:
+        return int(id_impianto)
+    return None
+
+
+def load_import_info():
+    """(banner, importedAt as ISO 8601 UTC to the second) of prezzo_alle_8, or None."""
+    if app.config["DB_BACKEND"] == "postgres":
+        rows = pg_rows("SELECT banner, imported_at FROM import_info WHERE nome = 'prezzo_alle_8'")
+        if not rows:
+            return None
+        imported = rows[0]["imported_at"].astimezone(timezone.utc).isoformat(timespec="seconds")
+        return rows[0]["banner"], imported
+    try:
+        info = get_db().execute(
+            "SELECT banner, importedAt FROM import_info WHERE tableName = 'prezzo_alle_8'"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None  # db imported before import_info existed
+    return (info["banner"], info["importedAt"]) if info is not None else None
+
+
+def load_ultima_comunicazione():
+    """Most recent dtComu text among the prices, or None."""
+    if app.config["DB_BACKEND"] == "postgres":
+        rows = pg_rows(
+            "SELECT dt_comu_testo FROM prezzi_correnti ORDER BY dt_comu DESC, riga LIMIT 1"
+        )
+        return rows[0]["dt_comu_testo"] if rows else None
+    # dtComu is "dd/mm/yyyy hh:mm:ss" TEXT; reorder to yyyymmdd... to take MAX
+    row = get_db().execute(
+        "SELECT dtComu FROM prezzo_alle_8 "
+        "ORDER BY substr(dtComu, 7, 4) || substr(dtComu, 4, 2) || substr(dtComu, 1, 2) "
+        "|| substr(dtComu, 12) DESC LIMIT 1"
+    ).fetchone()
+    return row["dtComu"] if row else None
+
+
+def load_impianto(id_impianto):
+    """Anagrafica row of one impianto, or None."""
+    if app.config["DB_BACKEND"] == "postgres":
+        id_int = pg_id(id_impianto)
+        if id_int is None:
+            return None
+        rows = pg_rows(
+            f"SELECT {PG_IMPIANTO_COLUMNS} FROM impianti WHERE id_impianto = %s", (id_int,)
+        )
+        return rows[0] if rows else None
+    return get_db().execute(
+        'SELECT * FROM anagrafica_impianti_attivi WHERE idImpianto = ?',
+        (id_impianto,),
+    ).fetchone()
+
+
+def load_prezzi(id_impianto):
+    """Price rows (descCarburante, prezzo, isSelf, dtComu) of one impianto, in CSV order."""
+    if app.config["DB_BACKEND"] == "postgres":
+        id_int = pg_id(id_impianto)
+        if id_int is None:
+            return []
+        return pg_rows(
+            'SELECT carburante AS "descCarburante", prezzo_testo AS prezzo, '
+            'CASE WHEN is_self THEN \'1\' ELSE \'0\' END AS "isSelf", dt_comu_testo AS "dtComu" '
+            'FROM prezzi_correnti WHERE id_impianto = %s ORDER BY riga',
+            (id_int,),
+        )
+    return get_db().execute(
+        'SELECT descCarburante, prezzo, isSelf, dtComu '
+        'FROM prezzo_alle_8 WHERE idImpianto = ?',
+        (id_impianto,),
+    ).fetchall()
+
+
+def load_impianti_bbox(lat_min, lat_max, lon_min, lon_max):
+    """Anagrafica rows inside the bounding box, in CSV order."""
+    if app.config["DB_BACKEND"] == "postgres":
+        return pg_rows(
+            f"SELECT {PG_IMPIANTO_COLUMNS} FROM impianti "
+            "WHERE latitudine BETWEEN %s AND %s AND longitudine BETWEEN %s AND %s "
+            "ORDER BY riga",
+            (lat_min, lat_max, lon_min, lon_max),
+        )
+    # Latitudine/Longitudine have TEXT affinity; CAST to REAL or a bare
+    # BETWEEN does lexicographic string comparison and silently drops rows.
+    return get_db().execute(
+        'SELECT * FROM anagrafica_impianti_attivi '
+        'WHERE CAST(Latitudine AS REAL) BETWEEN ? AND ? '
+        'AND CAST(Longitudine AS REAL) BETWEEN ? AND ?',
+        (lat_min, lat_max, lon_min, lon_max),
+    ).fetchall()
+
+
+def load_min_prezzi(fuel, is_self):
+    """{idImpianto: lowest price (float)} for one fuel, optionally self ("1") or servito ("0")."""
+    if app.config["DB_BACKEND"] == "postgres":
+        sql = (
+            "SELECT id_impianto::text AS id, min(prezzo) AS p FROM prezzi_correnti "
+            "WHERE carburante = %s"
+        )
+        params = [fuel]
+        if is_self is not None:
+            sql += " AND is_self = %s"
+            params.append(is_self == "1")
+        rows = pg_rows(sql + " GROUP BY id_impianto", params)
+        return {r["id"]: float(r["p"]) for r in rows}
+    sql = (
+        'SELECT idImpianto, MIN(CAST(prezzo AS REAL)) AS minPrezzo '
+        'FROM prezzo_alle_8 WHERE descCarburante = ?'
+    )
+    params = [fuel]
+    if is_self is not None:
+        sql += ' AND isSelf = ?'
+        params.append(is_self)
+    rows = get_db().execute(sql + ' GROUP BY idImpianto', params).fetchall()
+    return {r["idImpianto"]: r["minPrezzo"] for r in rows}
 
 
 def oggi():
@@ -184,26 +348,14 @@ def status():
               x-nullable: true
               description: ultimo giorno con storico prezzi (aaaa-mm-gg)
     """
-    db = get_db()
-
     data_estrazione = data_importazione = None
-    try:
-        info = db.execute(
-            "SELECT banner, importedAt FROM import_info WHERE tableName = 'prezzo_alle_8'"
-        ).fetchone()
-    except sqlite3.OperationalError:
-        info = None  # db imported before import_info existed
+    info = load_import_info()
     if info is not None:
-        m = re.search(r"Estrazione del\s+(.+)", info["banner"] or "", re.IGNORECASE)
-        data_estrazione = m.group(1).strip() if m else (info["banner"] or None)
-        data_importazione = info["importedAt"]
+        banner, data_importazione = info
+        m = re.search(r"Estrazione del\s+(.+)", banner or "", re.IGNORECASE)
+        data_estrazione = m.group(1).strip() if m else (banner or None)
 
-    # dtComu is "dd/mm/yyyy hh:mm:ss" TEXT; reorder to yyyymmdd... to take MAX
-    row = db.execute(
-        "SELECT dtComu FROM prezzo_alle_8 "
-        "ORDER BY substr(dtComu, 7, 4) || substr(dtComu, 4, 2) || substr(dtComu, 1, 2) "
-        "|| substr(dtComu, 12) DESC LIMIT 1"
-    ).fetchone()
+    ultima_comunicazione = load_ultima_comunicazione()
 
     storico_dal = storico_al = None
     try:
@@ -220,7 +372,7 @@ def status():
     return jsonify({
         "dataEstrazione": data_estrazione,
         "dataImportazione": data_importazione,
-        "ultimaComunicazione": row["dtComu"] if row else None,
+        "ultimaComunicazione": ultima_comunicazione,
         "storicoDal": storico_dal.isoformat() if storico_dal else None,
         "storicoAl": storico_al.isoformat() if storico_al else None,
     })
@@ -273,19 +425,11 @@ def gestore(id_impianto):
       404:
         description: idImpianto non trovato
     """
-    db = get_db()
-    row = db.execute(
-        'SELECT * FROM anagrafica_impianti_attivi WHERE idImpianto = ?',
-        (id_impianto,),
-    ).fetchone()
+    row = load_impianto(id_impianto)
     if row is None:
         return jsonify({"error": "idImpianto not found"}), 404
 
-    prezzi = db.execute(
-        'SELECT descCarburante, prezzo, isSelf, dtComu '
-        'FROM prezzo_alle_8 WHERE idImpianto = ?',
-        (id_impianto,),
-    ).fetchall()
+    prezzi = load_prezzi(id_impianto)
 
     data = row_to_impianto(row)
     data["prezzi"] = [
@@ -657,18 +801,9 @@ def aroundme():
         if limit <= 0:
             return jsonify({"error": "limit must be > 0"}), 400
 
-    db = get_db()
-
     # bounding-box prefilter (cheap) before exact haversine filter
     deg = radius_km / 111.0  # ~111 km per degree latitude
-    # Latitudine/Longitudine have TEXT affinity; CAST to REAL or a bare
-    # BETWEEN does lexicographic string comparison and silently drops rows.
-    rows = db.execute(
-        'SELECT * FROM anagrafica_impianti_attivi '
-        'WHERE CAST(Latitudine AS REAL) BETWEEN ? AND ? '
-        'AND CAST(Longitudine AS REAL) BETWEEN ? AND ?',
-        (lat - deg, lat + deg, lon - deg, lon + deg),
-    ).fetchall()
+    rows = load_impianti_bbox(lat - deg, lat + deg, lon - deg, lon + deg)
 
     results = []
     for row in rows:
@@ -684,20 +819,7 @@ def aroundme():
             results.append(item)
 
     if sort == "price":
-        price_query = (
-            'SELECT idImpianto, MIN(CAST(prezzo AS REAL)) AS minPrezzo '
-            'FROM prezzo_alle_8 WHERE descCarburante = ?'
-        )
-        params = [fuel]
-        if is_self is not None:
-            price_query += ' AND isSelf = ?'
-            params.append(is_self)
-        price_query += ' GROUP BY idImpianto'
-
-        price_map = {
-            r["idImpianto"]: r["minPrezzo"]
-            for r in db.execute(price_query, params).fetchall()
-        }
+        price_map = load_min_prezzi(fuel, is_self)
 
         # impianti with no price for this fuel go last
         for item in results:

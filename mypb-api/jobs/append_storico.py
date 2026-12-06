@@ -47,7 +47,7 @@ def append_storico(conn, csv_path, fonte="giornaliero", force=False, name=None):
                 "COPY storico_in (id_impianto, carburante, is_self, prezzo, dt_comu) FROM STDIN"
             ) as copy:
                 for rec in prezzi:
-                    copy.write_row(rec)
+                    copy.write_row(rec[:5])
         conn.execute(
             "INSERT INTO prezzi_storico (data, id_impianto, carburante, is_self, prezzo, dt_comu) "
             "SELECT %s, id_impianto, carburante, is_self, prezzo, dt_comu FROM storico_in "

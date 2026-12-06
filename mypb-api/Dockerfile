@@ -9,6 +9,7 @@ COPY app.py .
 COPY logos/ logos/
 COPY jobs/ jobs/
 COPY migrations/ migrations/
+COPY scripts/ scripts/
 
 # mypb.db is not baked into the image — mount it at runtime (see docker-compose.yml).
 # The same image runs the batch jobs: docker compose run --rm api python -m jobs.daily

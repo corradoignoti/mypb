@@ -23,17 +23,21 @@ def import_correnti(conn, anagrafica_csv, prezzi_csv):
     with conn.transaction():
         conn.execute("TRUNCATE impianti, prezzi_correnti")
         with conn.cursor() as cur:
+            # riga = position in the CSV: the API orders ties by it, as
+            # SQLite returned rows in CSV order
             with cur.copy(
                 "COPY impianti (id_impianto, gestore, bandiera, tipo_impianto, nome_impianto, "
-                "indirizzo, comune, provincia, latitudine, longitudine) FROM STDIN"
+                "indirizzo, comune, provincia, latitudine, longitudine, "
+                "latitudine_testo, longitudine_testo, riga) FROM STDIN"
             ) as copy:
-                for rec in impianti:
-                    copy.write_row(rec)
+                for riga, rec in enumerate(impianti):
+                    copy.write_row((*rec, riga))
             with cur.copy(
-                "COPY prezzi_correnti (id_impianto, carburante, is_self, prezzo, dt_comu) FROM STDIN"
+                "COPY prezzi_correnti (id_impianto, carburante, is_self, prezzo, dt_comu, "
+                "prezzo_testo, dt_comu_testo, riga) FROM STDIN"
             ) as copy:
-                for rec in prezzi:
-                    copy.write_row(rec)
+                for riga, rec in enumerate(prezzi):
+                    copy.write_row((*rec, riga))
         for nome, banner, n in (
             ("anagrafica_impianti_attivi", a_banner, len(impianti)),
             ("prezzo_alle_8", p_banner, len(prezzi)),
