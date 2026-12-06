@@ -17,7 +17,11 @@ It calls, through Flask's test client, on both backends:
     plus invalid parameters
 and prints every difference. Exit code 0 only when all responses match.
 
-Usage (from mypb-api/): python scripts/compare_backends.py [--step N] [--combos K] [--seed S]
+Prints progress (with elapsed time and an estimate of the time left) every
+--progress requests (default 1000); stopping it with Ctrl-C is safe, it
+only reads.
+
+Usage (from mypb-api/): python scripts/compare_backends.py [--step N] [--combos K] [--seed S] [--progress N]
   --step    use every N-th station as an /aroundme center (default 25)
   --combos  parameter combinations per center (default 12)
 """
@@ -29,6 +33,7 @@ import random
 import re
 import sqlite3
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -110,12 +115,13 @@ def main():
     ap.add_argument("--combos", type=int, default=12)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max-diffs", type=int, default=10, help="differences printed in full")
+    ap.add_argument("--progress", type=int, default=1000, help="print progress every N requests")
     args = ap.parse_args()
 
     if not api.DATABASE_URL:
         sys.exit("DATABASE_URL is not set")
     bs, bp = banners_sqlite(), banners_pg()
-    print(f"SQLite banners:     {bs}\nPostgreSQL banners: {bp}")
+    print(f"SQLite banners:     {bs}\nPostgreSQL banners: {bp}", flush=True)
     if bs != bp:
         sys.exit("The two databases were loaded from different MIMIT files: "
                  "import the same CSVs into both first (see the docstring).")
@@ -144,8 +150,14 @@ def main():
         + INVALID_URLS
     )
 
+    n_gestore = len(ids) + 1
+    print(f"{len(urls)} requests to compare: 2 /status, {n_gestore} /gestore, "
+          f"{len(urls) - 2 - n_gestore - len(INVALID_URLS)} /aroundme, {len(INVALID_URLS)} invalid. "
+          f"Progress every {args.progress} requests.", flush=True)
+
     client = api.app.test_client()
     diffs = 0
+    start = time.monotonic()
     with api.app.app_context():
         for n, url in enumerate(urls, 1):
             a = fetch(client, "sqlite", url)
@@ -161,8 +173,12 @@ def main():
                     sa = json.dumps(json.loads(a[1]), indent=1, sort_keys=True).splitlines() if a[1][:1] in b"{[" else [a[1].decode()]
                     sb = json.dumps(json.loads(b[1]), indent=1, sort_keys=True).splitlines() if b[1][:1] in b"{[" else [b[1].decode()]
                     print("\n".join(list(difflib.unified_diff(sa, sb, "sqlite", "postgres", lineterm=""))[:40]))
-            if n % 5000 == 0:
-                print(f"... {n}/{len(urls)} requests, {diffs} differences")
+            if n % args.progress == 0 or n == len(urls):
+                elapsed = time.monotonic() - start
+                eta = elapsed / n * (len(urls) - n)
+                print(f"... {n}/{len(urls)} ({n * 100 // len(urls)}%), {diffs} differences, "
+                      f"{elapsed / 60:.1f} min elapsed, ~{eta / 60:.1f} min left, now: {url.split('?')[0]}",
+                      flush=True)
 
     print(f"\n{len(urls)} requests compared ({len(ids)} gestore, {len(centers)} aroundme centers): "
           f"{diffs} differences")

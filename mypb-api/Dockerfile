@@ -2,6 +2,10 @@ FROM python:3.14.7-slim
 
 WORKDIR /app
 
+# print output as it happens (also under `docker compose run -T` and cron),
+# instead of buffering it until the process exits
+ENV PYTHONUNBUFFERED=1
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
