@@ -299,10 +299,36 @@ curl http://203.0.113.10:9050/apidocs/
 Open `http://203.0.113.10:9080` for the frontend.
 
 Daily update, from cron on the Docker host (MIMIT publishes the CSVs once a
-day; the job is safe to re-run):
+day; safe to re-run):
 
 ```cron
-30 9 * * * cd /path/to/mypb && docker compose run --rm api python -m jobs.daily >> /var/log/mypb-daily.log 2>&1
+30 9 * * * /path/to/mypb/aggiorna-dati.sh >> /path/to/mypb/aggiorna-dati.log 2>&1
+```
+
+`aggiorna-dati.sh` downloads the MIMIT CSVs once and loads that same copy
+into SQLite (`import_source_files.sh`) and PostgreSQL (`jobs.daily
+--source-dir`), so the two databases always hold the same data; then it runs
+`backup-db.sh`. Any failing step stops it with a non-zero exit code:
+`download_mimit_csv.sh` fails on an HTTP error or on a file that is not a
+MIMIT CSV, keeping the previous files, so a bad download never reaches the
+databases. The log ends with `== ... end` after a successful run.
+
+### Backups
+
+`backup-db.sh [dest_dir]` dumps PostgreSQL (`pg_dump`, custom format) to
+`backups/mypb-YYYYmmdd-HHMMSS.dump` (or `dest_dir`, or `$BACKUP_DIR`),
+checks the dump can be read back, and keeps the last `$BACKUP_KEEP` (default
+7). `aggiorna-dati.sh` runs it after every update; a dump with a year of
+history is about 180 MB. Copy `backups/` off the server too, e.g. with rsync.
+
+Restore (recreate the database empty, then load the dump; `pg_restore
+--clean` over an existing database fails on the history partitions):
+
+```bash
+docker compose stop api
+docker compose exec -T db psql -U mypb -d postgres -c "DROP DATABASE mypb WITH (FORCE)" -c "CREATE DATABASE mypb"
+docker compose exec -T db pg_restore -U mypb -d mypb --no-owner --exit-on-error < backups/mypb-YYYYmmdd-HHMMSS.dump
+docker compose start api
 ```
 
 - `db` — PostgreSQL 17, data in the `pgdata` volume, port `5432` bound to

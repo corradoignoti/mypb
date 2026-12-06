@@ -23,12 +23,13 @@ python scripts/compare_backends.py      # SQLite vs PostgreSQL responses of /sta
 python -m jobs.backfill_storico [--dal D] [--al D] [--archivio-dir DIR]   # history from MIMIT quarterly archives (default last 365 days; re-runnable)
 
 # Data (run from mypb-api/)
-./download_mimit_csv.sh               # fetch prezzo_alle_8.csv + anagrafica_impianti_attivi.csv from mimit.gov.it into source-files/
+./download_mimit_csv.sh               # fetch prezzo_alle_8.csv + anagrafica_impianti_attivi.csv from mimit.gov.it into source-files/ (fails, keeping the old files, on HTTP errors or non-CSV content)
 ./import_source_files.sh              # rebuild mypb.db from source-files/*.csv (each CSV -> table of same name, full replace)
 
 # Docker
 docker compose up -d --build          # db (127.0.0.1:5432), api on host :9050, frontend on host :9080; requires mypb-api/mypb.db, API_BASE_URL and POSTGRES_PASSWORD in .env
-docker compose run --rm api python -m jobs.daily   # daily job (cron on the host)
+./aggiorna-dati.sh                    # daily update (cron on the host): download CSVs once -> SQLite import -> jobs.daily --source-dir -> backup-db.sh; stops at the first failing step
+./backup-db.sh [dest_dir]             # pg_dump to backups/ (BACKUP_KEEP=7), verified with pg_restore --list; restore steps in the script header (recreate the db, then pg_restore: --clean fails on partitions)
 ```
 
 ## Architecture notes
