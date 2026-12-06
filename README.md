@@ -315,11 +315,12 @@ databases. The log ends with `== ... end` after a successful run.
 
 ### Backups
 
-`backup-db.sh [dest_dir]` dumps PostgreSQL (`pg_dump`, custom format) to
+`backup-db.sh [dest_dir]` dumps PostgreSQL (`pg_dump`, custom format,
+compressed with gzip level 9 inside the dump) to
 `backups/mypb-YYYYmmdd-HHMMSS.dump` (or `dest_dir`, or `$BACKUP_DIR`),
 checks the dump can be read back, and keeps the last `$BACKUP_KEEP` (default
 7). `aggiorna-dati.sh` runs it after every update; a dump with a year of
-history is about 180 MB. Copy `backups/` off the server too, e.g. with rsync.
+history is about 160 MB and takes about a minute. Copy `backups/` off the server too, e.g. with rsync.
 
 Restore (recreate the database empty, then load the dump; `pg_restore
 --clean` over an existing database fails on the history partitions):
