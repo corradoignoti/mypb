@@ -188,6 +188,7 @@ async function runAroundmeSearch() {
   if (self) params.set("self", self);
 
   aroundmeTable.classList.add("hidden");
+  cheapestCard.classList.add("hidden");
   setStatus(aroundmeStatus, "Ricerca in corso...");
 
   try {
@@ -215,6 +216,7 @@ let lastAroundmeCenter = null;
 function resetToTableView() {
   document.querySelectorAll(".view-btn[data-view]").forEach((b) => b.classList.remove("active"));
   document.querySelector('.view-btn[data-view="table"]').classList.add("active");
+  updateCheapestHint();
   document.getElementById("aroundmeMap").classList.add("hidden");
 }
 
@@ -227,6 +229,7 @@ function renderAroundme(data) {
     return;
   }
   setStatus(aroundmeStatus, `${data.count} impianti entro ${formatNumber(data.radiusKm)} km.`);
+  renderCheapest(data);
 
   data.results.forEach((it, idx) => {
     const tr = document.createElement("tr");
@@ -253,6 +256,119 @@ function renderAroundme(data) {
 
   aroundmeTable.classList.remove("hidden");
 }
+
+// ---- "Il più economico in zona" ----
+// Same rule and content as the mobile apps (MyPBKit NearbySearchResult.cheapest,
+// CheapestStationCard): the lowest price, ties to the nearest; its rank is its
+// position in the results. None with alphabetical sort (no prices), nor when
+// `limit` cut the most expensive ones off a descending list: the real cheapest
+// isn't among them. The web doesn't send `limit` today; the rule is kept anyway.
+const cheapestCard = document.getElementById("cheapestCard");
+let cheapestId = null;
+
+// "0,94 km" / "12,5 km", as in the apps (MyPBFormat.distance)
+function formatDistance(km) {
+  return km.toLocaleString("it-IT", { maximumFractionDigits: km < 10 ? 2 : 1 }) + " km";
+}
+
+function cheapestOf(data) {
+  const truncated = (data.total ?? data.count) > data.count;
+  if (truncated && data.order === "desc") return null;
+  let best = null;
+  data.results.forEach((it, idx) => {
+    if (it.prezzo === null || it.prezzo === undefined) return;
+    if (
+      !best ||
+      it.prezzo < best.item.prezzo ||
+      (it.prezzo === best.item.prezzo && it.distanceKm < best.item.distanceKm)
+    ) {
+      best = { rank: idx + 1, item: it };
+    }
+  });
+  return best;
+}
+
+// MIMIT registry strings are mostly ALL CAPS: "VIA ROMA 1" -> "Via Roma 1";
+// mixed-case strings (brands like "Api-Ip") are kept (MyPBFormat.displayCase)
+function displayCase(text) {
+  if (!text || text !== text.toLocaleUpperCase("it-IT")) return text || "";
+  let out = "";
+  let capitalizeNext = true;
+  for (const ch of text.toLocaleLowerCase("it-IT")) {
+    out += capitalizeNext ? ch.toLocaleUpperCase("it-IT") : ch;
+    capitalizeNext = !/\p{L}/u.test(ch);
+  }
+  return out;
+}
+
+// the brand, except for unbranded "Pompe Bianche", where every row would
+// read the same: those show the station name (Station.listTitle)
+function listTitle(it) {
+  const brand = (it.bandiera || "").trim();
+  if (brand && brand.toLowerCase() !== "pompe bianche") return brand;
+  return displayCase(it.nomeImpianto) || brand || `Impianto ${it.idImpianto}`;
+}
+
+function renderCheapest(data) {
+  const best = cheapestOf(data);
+  cheapestId = best ? best.item.idImpianto : null;
+  cheapestCard.classList.toggle("hidden", !best);
+  if (!best) return;
+
+  const { rank, item } = best;
+  const address = [item.indirizzo, item.comune]
+    .map((s) => displayCase((s || "").trim()))
+    .filter(Boolean)
+    .join(", ");
+  const details = [`N. ${rank}`, formatDistance(item.distanceKm), address].filter(Boolean).join(" · ");
+  const price = `${formatPrice(item.prezzo)} €`;
+
+  const name = cheapestCard.querySelector(".cheapest-name");
+  name.innerHTML = brandBadge(item); // built from escaped values
+  const title = document.createElement("span");
+  title.className = "cheapest-title";
+  title.textContent = listTitle(item);
+  name.append(title);
+  cheapestCard.querySelector(".cheapest-details").textContent = details;
+  cheapestCard.querySelector(".cheapest-price").textContent = price;
+  cheapestCard.dataset.id = item.idImpianto;
+  cheapestCard.setAttribute(
+    "aria-label",
+    `Il più economico in zona: ${listTitle(item)}, ${price}, ${details}`
+  );
+  updateCheapestHint();
+}
+
+function isMapView() {
+  return document.querySelector('.view-btn[data-view="map"]').classList.contains("active");
+}
+
+// table: opens "Dettagli e prezzi", like the apps' list; map: shows its pin
+// and popup, like the apps' map
+function updateCheapestHint() {
+  cheapestCard.title = isMapView() ? "Mostra sulla mappa" : "Apri dettagli e prezzi";
+}
+
+function openCheapest() {
+  if (!cheapestId) return;
+  const marker = isMapView() && aroundmeMarkerById.get(cheapestId);
+  if (marker) {
+    aroundmeMapObj.setView(marker.getLatLng(), Math.max(aroundmeMapObj.getZoom(), 15));
+    marker.openPopup();
+    return;
+  }
+  document.querySelector('[data-tab="gestore"]').click();
+  document.getElementById("idImpianto").value = cheapestId;
+  gestoreForm.requestSubmit();
+}
+
+cheapestCard.addEventListener("click", openCheapest);
+cheapestCard.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    openCheapest();
+  }
+});
 
 // ---- gestore ----
 const gestoreForm = document.getElementById("gestoreForm");
@@ -818,6 +934,7 @@ const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright
 
 let aroundmeMapObj = null;
 let aroundmeMarkers = [];
+const aroundmeMarkerById = new Map(); // idImpianto -> marker, for the cheapest card
 let gestoreMapObj = null;
 
 function initMap(elId) {
@@ -833,6 +950,7 @@ document.querySelectorAll(".view-btn[data-view]").forEach((btn) => {
     document.querySelectorAll(".view-btn[data-view]").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     const isMap = btn.dataset.view === "map";
+    updateCheapestHint();
     aroundmeTable.classList.toggle("hidden", isMap || !lastAroundmeData || lastAroundmeData.results.length === 0);
     document.getElementById("aroundmeMap").classList.toggle("hidden", !isMap);
     if (isMap && lastAroundmeData) {
@@ -862,6 +980,7 @@ function showAroundmeMap(data, centerLat, centerLon) {
   }
   aroundmeMarkers.forEach((m) => aroundmeMapObj.removeLayer(m));
   aroundmeMarkers = [];
+  aroundmeMarkerById.clear();
 
   const bounds = [];
 
@@ -885,13 +1004,18 @@ function showAroundmeMap(data, centerLat, centerLon) {
       ? `<div class="popup-price">€ ${formatNumber(it.prezzo)}</div>`
       : "";
 
+    // the cheapest station's pin is green, as in the apps
+    const isCheapest = it.idImpianto === cheapestId;
+    const pinStyle = isCheapest
+      ? "fill:var(--cheapest-pin); stroke:#fff; stroke-width:2;"
+      : "fill:#2563eb; stroke:#fff; stroke-width:1.5;";
     const numberIcon = L.divIcon({
       className: "marker-pin",
       html: `
         <svg width="26" height="34" viewBox="0 0 26 34">
           <path
             d="M13 33 C13 33 25 19.5 25 13 C25 5.8 19.8 0.75 13 0.75 C6.2 0.75 1 5.8 1 13 C1 19.5 13 33 13 33 Z"
-            style="fill:#2563eb; stroke:#fff; stroke-width:1.5;"
+            style="${pinStyle}"
           />
           <text
             x="13" y="17.5"
@@ -904,7 +1028,11 @@ function showAroundmeMap(data, centerLat, centerLon) {
       popupAnchor: [0, -33],
     });
 
-    const marker = L.marker([lat, lon], { icon: numberIcon })
+    const marker = L.marker([lat, lon], {
+      icon: numberIcon,
+      zIndexOffset: isCheapest ? 1000 : 0, // on top of nearby pins
+      title: isCheapest ? `${idx + 1}, il più economico` : undefined,
+    })
       .addTo(aroundmeMapObj)
       .bindPopup(`
         <strong>#${idx + 1} &mdash; ${escapeHtml(it.nomeImpianto || "")}</strong><br>
@@ -916,6 +1044,7 @@ function showAroundmeMap(data, centerLat, centerLon) {
         ${navigationLinks(lat, lon)}
       `);
     aroundmeMarkers.push(marker);
+    aroundmeMarkerById.set(it.idImpianto, marker);
     bounds.push([lat, lon]);
   });
 
