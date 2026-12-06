@@ -1,7 +1,8 @@
 # MyPB
 
 Flask API + web frontend to find nearby Italian fuel stations (impianti)
-and compare prices, over `mypb.db` (SQLite). Mobile-first, installable as
+and compare prices, over `mypb.db` (SQLite), moving to PostgreSQL (see
+[PostgreSQL and price history](#postgresql-and-price-history)). Mobile-first, installable as
 a PWA, Material Design 3 styling, Italian UI.
 
 Latest project version with daily updated data is available on [https://mypb.fizban.net](https://mypb.fizban.net)
@@ -46,6 +47,43 @@ from the CSVs in `mypb-api/source-files/` with:
 cd mypb-api
 ./import_source_files.sh
 ```
+
+## PostgreSQL and price history
+
+The data is moving from SQLite to PostgreSQL, which also keeps one year of
+daily price history per station. During the transition the API still reads
+`mypb.db`; the batch jobs in `mypb-api/jobs/` already load PostgreSQL.
+
+Tables (schema in `mypb-api/migrations/`, applied by `python -m jobs.migrate`):
+
+- `impianti`, `prezzi_correnti` — same data as the SQLite tables, typed
+  (`latitudine`/`longitudine` are `NULL` when the CSV value is not a number)
+- `prezzi_storico` — price at 8 a.m. per day, station, fuel and self/servito,
+  partitioned by month; partitions older than 13 months are dropped
+- `storico_snapshot` — the days present in `prezzi_storico` (a missing day
+  means no data, not an unchanged price)
+- `import_info` — banner and time of the last import of each MIMIT file
+
+Jobs (run from `mypb-api/`, with `DATABASE_URL` set):
+
+```bash
+python -m jobs.daily                        # download today's CSVs, then all the steps below
+python -m jobs.daily --source-dir source-files   # same, on CSVs already downloaded
+python -m jobs.migrate                      # apply pending migrations
+python -m jobs.import_correnti [dir]        # replace impianti + prezzi_correnti
+python -m jobs.append_storico <csv> [--fonte archivio] [--force]   # add one day to the history
+python -m jobs.manutenzione [--dry-run]     # create next partitions, drop expired ones
+```
+
+`append_storico` skips a day already loaded, so every job can be re-run.
+The MIMIT quarterly archive
+(`https://opendatacarburanti.mise.gov.it/categorized/prezzo_alle_8/{YYYY}/{YYYY}_{Q}_tr.tar.gz`)
+holds one `prezzo_alle_8-YYYYMMDD.csv` per day in the same format, so its
+files can be loaded with `append_storico --fonte archivio`.
+
+`./dev.sh` starts the `db` service and applies the migrations; locally,
+`DATABASE_URL` is `postgresql://mypb:mypb-dev@127.0.0.1:5432/mypb` unless
+`POSTGRES_PASSWORD` is set in `.env`.
 
 ## API (`mypb-api/`)
 
@@ -186,9 +224,10 @@ Ctrl-C stops both.
 cd mypb-api && ./import_source_files.sh && cd ..
 
 # 2. set the public API URL the browser will call — replace with your
-#    server's IP/domain and the api port (9050, mapped below)
+#    server's IP/domain and the api port (9050, mapped below) — and the
+#    PostgreSQL password
 cp .env.example .env
-echo "API_BASE_URL=http://203.0.113.10:9050" > .env
+# edit .env: API_BASE_URL=http://203.0.113.10:9050, POSTGRES_PASSWORD=$(openssl rand -hex 24)
 
 # 3. build and start both containers
 docker compose up -d --build
@@ -199,6 +238,16 @@ curl http://203.0.113.10:9050/apidocs/
 ```
 
 Open `http://203.0.113.10:9080` for the frontend.
+
+Daily update, from cron on the Docker host (MIMIT publishes the CSVs once a
+day; the job is safe to re-run):
+
+```cron
+30 9 * * * cd /path/to/mypb && docker compose run --rm api python -m jobs.daily >> /var/log/mypb-daily.log 2>&1
+```
+
+- `db` — PostgreSQL 17, data in the `pgdata` volume, port `5432` bound to
+  `127.0.0.1` only. `POSTGRES_PASSWORD` in `.env` is required.
 
 - `api` — gunicorn-served Flask app, host port `9050` (container `5000`).
   `mypb.db` is mounted read-only from `mypb-api/mypb.db`, not baked into
