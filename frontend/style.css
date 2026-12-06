@@ -17,6 +17,14 @@
   --warning-container: #ffe8b3;
   --on-warning-container: #402d00;
 
+  /* Price history chart: series colors are fixed per entity (self is always
+     slot 1, servito slot 2 of the validated categorical palette, each stepped
+     for its mode); grid/axis are hairline inks one step off the surface. */
+  --series-self: #257de0;
+  --series-servito: #f47230;
+  --chart-grid: #e7e7e7;
+  --chart-axis: #c2c2c2;
+
   /* Shape scale */
   --shape-xs: 4px;
   --shape-sm: 8px;
@@ -55,6 +63,11 @@
     --warning: #ffcb66;
     --warning-container: #4d3800;
     --on-warning-container: #ffe8b3;
+
+    --series-self: #338ced;
+    --series-servito: #e76624;
+    --chart-grid: #303039;
+    --chart-axis: #46464f;
 
     --elevation-1: 0 1px 2px 0 rgba(0, 0, 0, 0.6), 0 1px 3px 1px rgba(0, 0, 0, 0.4);
     --elevation-2: 0 1px 2px 0 rgba(0, 0, 0, 0.6), 0 2px 6px 2px rgba(0, 0, 0, 0.4);
@@ -695,3 +708,97 @@ img.brand-logo {
   line-height: 1;
   user-select: none;
 }
+
+/* ---- price history (gestore tab) ---- */
+.storico {
+  margin: 1.5rem 0;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border-variant);
+}
+
+.storico h3 {
+  margin: 0 0 0.75rem;
+  font-weight: 500;
+}
+
+/* filters: one row above the chart (wraps on narrow screens) */
+.storico-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.storico-periodi {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.storico-periodi .view-btn {
+  flex: none;
+  padding: 0.45rem 0.95rem;
+}
+
+.storico-fuel {
+  grid-column: auto;
+  min-width: 11rem;
+}
+
+.storico-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.storico-custom .field { grid-column: auto; }
+
+.storico .status { margin: 0.6rem 0; }
+
+/* refetch keeps the previous render, dimmed, instead of flashing empty */
+.storico-body { transition: opacity 0.15s ease; }
+.storico-body.loading { opacity: 0.45; }
+
+.storico-note {
+  margin: 0 0 0.5rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+/* the box sets the height (canvas fills it); it includes the x-axis band */
+.storico-chart {
+  position: relative;
+  height: 280px;
+  margin-bottom: 1rem;
+}
+
+@media (min-width: 700px) {
+  .storico-chart { height: 320px; }
+}
+
+.storico-stats td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.storico-stats .cell-sub { display: block; font-size: 0.75rem; color: var(--muted); }
+
+/* short line key in the series color, beside text in text ink */
+.series-key {
+  display: inline-block;
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  margin-right: 0.45rem;
+  vertical-align: middle;
+}
+
+.storico-data { margin-top: 0.9rem; }
+
+.storico-data summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 0.88rem;
+  font-weight: 500;
+  margin-bottom: 0.6rem;
+}
+
+.storico-data table td { font-variant-numeric: tabular-nums; }

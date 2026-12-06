@@ -213,7 +213,7 @@ let lastAroundmeData = null;
 let lastAroundmeCenter = null;
 
 function resetToTableView() {
-  document.querySelectorAll(".view-btn").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".view-btn[data-view]").forEach((b) => b.classList.remove("active"));
   document.querySelector('.view-btn[data-view="table"]').classList.add("active");
   document.getElementById("aroundmeMap").classList.add("hidden");
 }
@@ -314,6 +314,496 @@ function renderGestore(data) {
   `;
   gestoreDetail.classList.remove("hidden");
   showGestoreMap(data);
+  openStorico(data.idImpianto);
+}
+
+// ---- price history ("Andamento prezzi", gestore tab) ----
+// GET /gestore/<id>/storico: one series per (carburante, isSelf) with a
+// point per day (prezzo null = no data that day) and its statistiche. The
+// chart shows one fuel at a time (fuels sit far apart on a price scale, a
+// shared axis would flatten the variations that matter), self and servito
+// as two step lines: a price holds until the next change.
+const storicoEl = {
+  status: document.getElementById("storicoStatus"),
+  body: document.getElementById("storicoBody"),
+  fuel: document.getElementById("storicoFuel"),
+  custom: document.getElementById("storicoCustom"),
+  dal: document.getElementById("storicoDal"),
+  al: document.getElementById("storicoAl"),
+  partial: document.getElementById("storicoPartial"),
+  chartBox: document.getElementById("storicoChartBox"),
+  canvas: document.getElementById("storicoCanvas"),
+  statsBody: document.getElementById("storicoStatsBody"),
+  dataHead: document.getElementById("storicoDataHead"),
+  dataBody: document.getElementById("storicoDataBody"),
+};
+const STORICO_MAX_GIORNI = 365; // same limit as the API for custom ranges
+const FUEL_ORDER = ["Benzina", "Gasolio", "GPL", "Metano"];
+const storico = {
+  id: null,
+  periodo: "anno",
+  dal: null,
+  al: null,
+  data: null,
+  fuel: null,
+  request: 0, // id of the latest request: older responses are dropped
+  chart: null,
+};
+
+function openStorico(idImpianto) {
+  storico.id = idImpianto;
+  storico.data = null;
+  storicoEl.body.classList.add("hidden");
+  loadStorico();
+}
+
+document.querySelectorAll("#storico [data-periodo]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setPeriodoButtons(btn.dataset.periodo);
+    if (btn.dataset.periodo === "custom") {
+      showCustomRange();
+      return; // loads on "Mostra"
+    }
+    storicoEl.custom.classList.add("hidden");
+    storico.periodo = btn.dataset.periodo;
+    loadStorico();
+  });
+});
+
+function setPeriodoButtons(periodo) {
+  document.querySelectorAll("#storico [data-periodo]").forEach((b) => {
+    const on = b.dataset.periodo === periodo;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+}
+
+function showCustomRange() {
+  const today = new Date();
+  storicoEl.dal.min = storicoEl.al.min = isoDay(addDays(today, -STORICO_MAX_GIORNI));
+  storicoEl.dal.max = storicoEl.al.max = isoDay(today);
+  if (!storicoEl.dal.value) storicoEl.dal.value = isoDay(addDays(today, -30));
+  if (!storicoEl.al.value) storicoEl.al.value = isoDay(today);
+  storicoEl.custom.classList.remove("hidden");
+  storicoEl.dal.focus();
+}
+
+storicoEl.custom.addEventListener("submit", (e) => {
+  e.preventDefault(); // min/max/required are checked by the browser first
+  if (storicoEl.dal.value > storicoEl.al.value) {
+    setStatus(storicoEl.status, "La data iniziale deve precedere quella finale.", true);
+    return;
+  }
+  storico.periodo = "custom";
+  storico.dal = storicoEl.dal.value;
+  storico.al = storicoEl.al.value;
+  loadStorico();
+});
+
+storicoEl.fuel.addEventListener("change", () => {
+  storico.fuel = storicoEl.fuel.value;
+  renderStorico();
+});
+
+// the chart reads its colors from CSS: redraw when the OS theme changes
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  if (storico.data) renderStorico();
+});
+
+async function loadStorico() {
+  if (!storico.id) return;
+  const req = ++storico.request;
+  const params = new URLSearchParams({ periodo: storico.periodo });
+  if (storico.periodo === "custom") {
+    params.set("dal", storico.dal);
+    params.set("al", storico.al);
+  }
+  // keep the previous render, dimmed, while the new period loads
+  storicoEl.body.classList.add("loading");
+  if (!storico.data) setStatus(storicoEl.status, "Caricamento dello storico...");
+  try {
+    const res = await fetch(
+      `${apiBase()}/gestore/${encodeURIComponent(storico.id)}/storico?${params}`
+    );
+    const data = await res.json().catch(() => ({}));
+    if (req !== storico.request) return;
+    if (!res.ok) {
+      showStoricoMessage(
+        res.status === 503
+          ? "Storico prezzi non disponibile, riprova più tardi."
+          : data.error || `Errore ${res.status}.`,
+        true
+      );
+      return;
+    }
+    storico.data = data;
+    renderStorico();
+  } catch (err) {
+    if (req !== storico.request) return;
+    showStoricoMessage(`Impossibile contattare l'API: ${err.message}`, true);
+  } finally {
+    if (req === storico.request) storicoEl.body.classList.remove("loading");
+  }
+}
+
+function showStoricoMessage(msg, isError = false) {
+  storico.data = null;
+  storicoEl.body.classList.add("hidden");
+  setStatus(storicoEl.status, msg, isError);
+}
+
+function renderStorico() {
+  const serie = storico.data.serie || [];
+  if (!serie.length) {
+    const dal = pricesStatusData && parseItalianOrIsoDate(pricesStatusData.storicoDal);
+    showStoricoMessage(
+      "Nessun prezzo registrato per questo impianto nel periodo scelto." +
+        (dal ? ` Lo storico è disponibile dal ${dal.toLocaleDateString("it-IT")}.` : "")
+    );
+    storicoEl.fuel.replaceChildren();
+    return;
+  }
+
+  const fuels = [...new Set(serie.map((s) => s.carburante))].sort(compareFuels);
+  if (!fuels.includes(storico.fuel)) storico.fuel = fuels[0];
+  storicoEl.fuel.replaceChildren(
+    ...fuels.map((f) => new Option(f, f, false, f === storico.fuel))
+  );
+
+  // self first: the color follows the entity (self/servito), never the order
+  const sel = serie
+    .filter((s) => s.carburante === storico.fuel)
+    .sort((a, b) => Number(b.isSelf === "1") - Number(a.isSelf === "1"));
+
+  setStatus(storicoEl.status, "");
+  storicoEl.body.classList.remove("hidden");
+  renderStoricoPartial(sel);
+  renderStoricoChart(sel);
+  renderStoricoStats(sel);
+  renderStoricoTable(sel);
+}
+
+function compareFuels(a, b) {
+  const ia = FUEL_ORDER.indexOf(a), ib = FUEL_ORDER.indexOf(b);
+  if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  return a.localeCompare(b, "it");
+}
+
+const seriesName = (s) => (s.isSelf === "1" ? "Self" : "Servito");
+const seriesColorVar = (s) => (s.isSelf === "1" ? "--series-self" : "--series-servito");
+const fuelUnit = (fuel) => (/metano|gnl|lng/i.test(fuel) ? "€/kg" : "€/l");
+
+function formatPrice(n) {
+  if (n === null || n === undefined) return "—";
+  return n.toLocaleString("it-IT", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+}
+
+function renderStoricoPartial(sel) {
+  const st = sel.map((s) => s.statistiche);
+  const conDati = Math.max(...st.map((x) => x.giorniConDati));
+  const totali = st[0].giorniTotali;
+  const partial = conDati < totali;
+  storicoEl.partial.classList.toggle("hidden", !partial);
+  storicoEl.partial.textContent = partial
+    ? `Dati parziali: ${conDati} ${conDati === 1 ? "giorno" : "giorni"} su ${totali} ${conDati === 1 ? "ha" : "hanno"} un prezzo. Nei giorni senza dati la linea si interrompe.`
+    : "";
+}
+
+function renderStoricoChart(sel) {
+  if (storico.chart) {
+    storico.chart.destroy();
+    storico.chart = null;
+  }
+  if (typeof Chart === "undefined") {
+    // library blocked or offline: statistics and the daily table still work
+    storicoEl.chartBox.classList.add("hidden");
+    storicoEl.partial.classList.remove("hidden");
+    storicoEl.partial.textContent =
+      "Grafico non disponibile: i prezzi sono nella tabella qui sotto.";
+    return;
+  }
+  storicoEl.chartBox.classList.remove("hidden");
+  Chart.defaults.font.family = "Roboto, system-ui, sans-serif";
+
+  const css = getComputedStyle(document.documentElement);
+  const tok = (name) => css.getPropertyValue(name).trim();
+  const ink = {
+    text: tok("--text"),
+    muted: tok("--muted"),
+    grid: tok("--chart-grid"),
+    axis: tok("--chart-axis"),
+    surface: tok("--panel"),
+    border: tok("--border"),
+  };
+  const labels = sel[0].punti.map((p) => p.data);
+  const longRange = labels.length > 62;
+  const unit = fuelUnit(storico.fuel);
+
+  const datasets = sel.map((s) => {
+    const values = s.punti.map((p) => p.prezzo);
+    let last = -1;
+    values.forEach((v, i) => { if (v !== null) last = i; });
+    const color = tok(seriesColorVar(s));
+    return {
+      label: seriesName(s),
+      data: values,
+      lastIndex: last,
+      borderColor: color,
+      backgroundColor: color,
+      borderWidth: 2,
+      borderJoinStyle: "round",
+      borderCapStyle: "round",
+      stepped: "before", // horizontal at the day's price, then the jump
+      spanGaps: false, // a day without data breaks the line
+      // dots only where the line can't show the value on its own: the last
+      // price (end marker) and isolated days with no neighbour to join
+      pointRadius: (ctx) => {
+        const i = ctx.dataIndex;
+        if (values[i] === null) return 0;
+        const isolated = values[i - 1] == null && values[i + 1] == null;
+        return i === last || isolated ? 5 : 0;
+      },
+      pointHoverRadius: 5,
+      pointBorderWidth: 2,
+      pointHoverBorderWidth: 2,
+      pointBorderColor: ink.surface, // 2px surface ring
+      pointHoverBorderColor: ink.surface,
+    };
+  });
+
+  storico.chart = new Chart(storicoEl.canvas, {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: "index", intersect: false },
+      layout: { padding: { top: 4, right: 52 } },
+      scales: {
+        x: {
+          grid: { display: false },
+          border: { color: ink.axis },
+          ticks: {
+            color: ink.muted,
+            maxRotation: 0,
+            autoSkipPadding: 16,
+            callback: (_, i) => formatDayTick(labels[i], longRange),
+          },
+        },
+        y: {
+          grace: "8%",
+          grid: { color: ink.grid, tickLength: 0 },
+          border: { display: false },
+          ticks: {
+            color: ink.muted,
+            maxTicksLimit: 6,
+            padding: 8,
+            callback: (v) =>
+              v.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 3 }),
+          },
+          title: { display: true, text: unit, color: ink.muted },
+        },
+      },
+      plugins: {
+        legend: {
+          display: datasets.length > 1, // one series: the stats table names it
+          position: "top",
+          align: "start",
+          labels: {
+            color: ink.muted,
+            usePointStyle: true,
+            pointStyle: "line",
+            boxWidth: 16,
+            // the line key wears the series color (by default it would take
+            // the point border, which is the surface-colored ring)
+            generateLabels: (chart) =>
+              Chart.defaults.plugins.legend.labels.generateLabels(chart).map((item) => ({
+                ...item,
+                strokeStyle: chart.data.datasets[item.datasetIndex].borderColor,
+                fillStyle: chart.data.datasets[item.datasetIndex].borderColor,
+              })),
+          },
+        },
+        tooltip: {
+          backgroundColor: ink.surface,
+          borderColor: ink.border,
+          borderWidth: 1,
+          titleColor: ink.muted,
+          bodyColor: ink.text,
+          titleFont: { weight: "normal" },
+          bodyFont: { weight: "bold" },
+          padding: 10,
+          usePointStyle: true,
+          callbacks: {
+            title: (items) => formatDayLong(labels[items[0].dataIndex]),
+            // the value leads, the series name follows
+            label: (item) => `${formatPrice(item.raw)} ${unit}  ${item.dataset.label}`,
+            labelPointStyle: () => ({ pointStyle: "line", rotation: 0 }),
+            labelColor: (item) => ({
+              borderColor: item.dataset.borderColor,
+              backgroundColor: item.dataset.borderColor,
+              borderWidth: 2,
+            }),
+          },
+        },
+      },
+    },
+    plugins: [crosshairPlugin(ink), endLabelsPlugin(ink)],
+  });
+
+  const summary = sel
+    .map((s) => {
+      const st = s.statistiche;
+      return st.ultimo === null
+        ? `${seriesName(s)}: nessun dato`
+        : `${seriesName(s)} da ${formatPrice(st.primo)} a ${formatPrice(st.ultimo)} ${unit}`;
+    })
+    .join("; ");
+  storicoEl.canvas.setAttribute(
+    "aria-label",
+    `Andamento del prezzo di ${storico.fuel} dal ${formatDayLong(labels[0])} al ${formatDayLong(labels[labels.length - 1])}: ${summary}. I valori giorno per giorno sono nella tabella sotto il grafico.`
+  );
+}
+
+// vertical hairline at the hovered day, under the lines
+function crosshairPlugin(ink) {
+  return {
+    id: "crosshair",
+    beforeDatasetsDraw(chart) {
+      const active = chart.tooltip && chart.tooltip.getActiveElements();
+      if (!active || !active.length) return;
+      const x = active[0].element.x;
+      const { ctx, chartArea } = chart;
+      ctx.save();
+      ctx.strokeStyle = ink.axis;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, chartArea.top);
+      ctx.lineTo(x, chartArea.bottom);
+      ctx.stroke();
+      ctx.restore();
+    },
+  };
+}
+
+// latest price beside each end marker, in text ink; when the two series end
+// too close to label both, labels are skipped (legend + tooltip carry them)
+function endLabelsPlugin(ink) {
+  return {
+    id: "endLabels",
+    afterDatasetsDraw(chart) {
+      const items = [];
+      chart.data.datasets.forEach((ds, i) => {
+        if (ds.lastIndex < 0 || !chart.isDatasetVisible(i)) return;
+        const pt = chart.getDatasetMeta(i).data[ds.lastIndex];
+        items.push({ x: pt.x, y: pt.y, text: formatPrice(ds.data[ds.lastIndex]) });
+      });
+      if (items.length === 2 && Math.abs(items[0].y - items[1].y) < 16) return;
+      const { ctx } = chart;
+      ctx.save();
+      ctx.font = "500 12px Roboto, system-ui, sans-serif";
+      ctx.fillStyle = ink.text;
+      ctx.textBaseline = "middle";
+      items.forEach((it) => ctx.fillText(it.text, it.x + 10, it.y));
+      ctx.restore();
+    },
+  };
+}
+
+function renderStoricoStats(sel) {
+  const unit = fuelUnit(storico.fuel);
+  // value on the first line, its date / percentage on a smaller second one,
+  // so the table stays narrow enough for a phone
+  const withDay = (value, day) =>
+    value === null ? cell("—") : cell2(`${formatPrice(value)} ${unit}`, `il ${formatDayShort(day)}`);
+  const variazione = (st) => {
+    if (st.variazioneAssoluta === null) return cell("—");
+    if (st.variazioneAssoluta === 0) return cell("invariato");
+    const sign = st.variazioneAssoluta > 0 ? "+" : "−";
+    const arrow = st.variazioneAssoluta > 0 ? "▲" : "▼";
+    const abs = formatPrice(Math.abs(st.variazioneAssoluta));
+    const perc = Math.abs(st.variazionePerc).toLocaleString("it-IT", { maximumFractionDigits: 2 });
+    return cell2(`${arrow} ${sign}${abs} ${unit}`, `${sign}${perc}%`);
+  };
+  storicoEl.statsBody.replaceChildren(
+    ...sel.map((s) => {
+      const st = s.statistiche;
+      const tr = document.createElement("tr");
+      const name = document.createElement("td");
+      const key = document.createElement("span");
+      key.className = "series-key";
+      key.style.background = `var(${seriesColorVar(s)})`;
+      name.append(key, seriesName(s));
+      tr.append(
+        name,
+        withDay(st.min, st.dataMin),
+        withDay(st.max, st.dataMax),
+        cell(st.media === null ? "—" : `${formatPrice(st.media)} ${unit}`),
+        variazione(st)
+      );
+      return tr;
+    })
+  );
+}
+
+function renderStoricoTable(sel) {
+  const unit = fuelUnit(storico.fuel);
+  const head = document.createElement("tr");
+  head.append(cell("Data", "th"), ...sel.map((s) => cell(`${seriesName(s)} (${unit})`, "th")));
+  storicoEl.dataHead.replaceChildren(head);
+  const days = sel[0].punti.map((p) => p.data);
+  const rows = [];
+  for (let i = days.length - 1; i >= 0; i--) { // newest first
+    const tr = document.createElement("tr");
+    tr.append(cell(formatDayFull(days[i])), ...sel.map((s) => cell(formatPrice(s.punti[i].prezzo))));
+    rows.push(tr);
+  }
+  storicoEl.dataBody.replaceChildren(...rows);
+}
+
+function cell2(main, sub) {
+  const td = document.createElement("td");
+  const a = document.createElement("span");
+  const b = document.createElement("span");
+  a.textContent = main;
+  b.textContent = sub;
+  b.className = "cell-sub";
+  td.append(a, b);
+  return td;
+}
+
+function cell(text, tag = "td") {
+  const el = document.createElement(tag);
+  el.textContent = text; // API values are data, never markup
+  return el;
+}
+
+// ---- dates (API days are "yyyy-mm-dd") ----
+function isoDay(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function addDays(d, n) {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  return x;
+}
+
+function dayToDate(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+const formatDayShort = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+const formatDayFull = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+const formatDayLong = (iso) =>
+  dayToDate(iso).toLocaleDateString("it-IT", { weekday: "short", day: "numeric", month: "long", year: "numeric" });
+
+function formatDayTick(iso, longRange) {
+  if (!longRange) return formatDayShort(iso);
+  return dayToDate(iso).toLocaleDateString("it-IT", { day: "numeric", month: "short" });
 }
 
 // ---- maps (Leaflet + OpenStreetMap tiles) ----
@@ -330,9 +820,11 @@ function initMap(elId) {
   return map;
 }
 
-document.querySelectorAll(".view-btn").forEach((btn) => {
+// table/map toggle of the aroundme tab only ([data-view]: the price
+// history period buttons share the .view-btn style, not this behaviour)
+document.querySelectorAll(".view-btn[data-view]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll(".view-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".view-btn[data-view]").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     const isMap = btn.dataset.view === "map";
     aroundmeTable.classList.toggle("hidden", isMap || !lastAroundmeData || lastAroundmeData.results.length === 0);
@@ -514,12 +1006,15 @@ if ("serviceWorker" in navigator) {
 })();
 
 // ---- prices update status (footer) ----
+let pricesStatusData = null; // /status response, also used by the price history
+
 (async function loadPricesStatus() {
   const el = document.getElementById("pricesStatus");
   try {
     const res = await fetch(`${apiBase()}/status`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    pricesStatusData = data;
 
     const parts = [];
     const estrazione = parseItalianOrIsoDate(data.dataEstrazione);
