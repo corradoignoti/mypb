@@ -149,7 +149,10 @@ per day (`prezzo` is a number, or `null` on days without data) and
 `dataMax`), `media` of the days with data, `primo`, `ultimo`,
 `variazioneAssoluta` (`ultimo - primo`), `variazionePerc` (2 decimals),
 `giorniConDati`, `giorniTotali`. `serie` is empty when the station has no
-history in the period; `404` for an unknown station.
+history in the period; `404` for an unknown station. `giorniDisponibili` is
+the number of days of the period present in the history for any station:
+`0` means there is no MIMIT data for the period yet (e.g. a quarter the
+archive has not published), as opposed to a station without prices.
 
 ```bash
 curl "http://localhost:5000/v1/gestore/3464/storico?periodo=mese&fuel=Benzina&self=1"
@@ -321,6 +324,20 @@ into SQLite (`import_source_files.sh`) and PostgreSQL (`jobs.daily
 `download_mimit_csv.sh` fails on an HTTP error or on a file that is not a
 MIMIT CSV, keeping the previous files, so a bad download never reaches the
 databases. The log ends with `== ... end` after a successful run.
+
+Weekly history backfill, also from cron:
+
+```cron
+0 10 * * 1 /path/to/mypb/recupera-storico.sh >> /path/to/mypb/recupera-storico.log 2>&1
+```
+
+`recupera-storico.sh` runs `jobs.backfill_storico` for the last 365 days.
+Days already loaded are skipped, so it only loads data once MIMIT publishes
+the quarterly archive covering a gap: the days of the quarter in progress
+before the daily job started fill by themselves within a week of the
+publication. Archives are kept in `archivio-mimit/` (downloaded once, deleted
+after 400 days). It shares a lock with `aggiorna-dati.sh`: either waits up to
+an hour for the other instead of writing at the same time.
 
 ### Backups
 

@@ -29,6 +29,8 @@ compatible once an app version has shipped):
          day of the period (prezzo null on days without data) and its
          statistiche (min/max with their dates, media, primo, ultimo,
          variazioneAssoluta, variazionePerc, giorniConDati, giorniTotali).
+         giorniDisponibili: days of the period loaded for any impianto
+         (0 = no MIMIT data for the period yet, e.g. a quarter not published).
          Periods are rolling windows ending today (Europe/Rome): settimana
          7 days, mese 30, anno 365 (default); custom needs dal and al,
          with today - 365 days <= dal <= al <= today.
@@ -556,6 +558,13 @@ def storico(id_impianto):
             periodo: {type: string}
             dal: {type: string, format: date}
             al: {type: string, format: date}
+            giorniDisponibili:
+              type: integer
+              description: >
+                giorni del periodo presenti nello storico, per qualsiasi
+                impianto (prezzi MIMIT caricati). 0 = per questo periodo non
+                ci sono ancora dati (es. trimestre non ancora pubblicato da
+                MIMIT), da distinguere da un impianto senza prezzi.
             serie:
               type: array
               items:
@@ -624,6 +633,12 @@ def storico(id_impianto):
                 "SELECT 1 FROM impianti WHERE id_impianto = %(id)s", params
             ).fetchone() is None:
                 return jsonify({"error": "idImpianto not found"}), 404
+            # days of the period loaded for any impianto: tells "no data yet
+            # for this period" apart from "this impianto had no prices"
+            giorni_disponibili = conn.execute(
+                "SELECT count(*) FROM storico_snapshot WHERE data BETWEEN %(dal)s AND %(al)s",
+                params,
+            ).fetchone()[0]
             # every (carburante, is_self) seen in the period x every day of
             # the period; days without a row come back with prezzo NULL
             rows = conn.execute(
@@ -656,6 +671,7 @@ def storico(id_impianto):
         "periodo": periodo,
         "dal": dal.isoformat(),
         "al": al.isoformat(),
+        "giorniDisponibili": giorni_disponibili,
         "serie": [
             {
                 "carburante": s["carburante"],
