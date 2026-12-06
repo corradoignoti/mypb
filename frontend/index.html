@@ -160,6 +160,60 @@
 
       <div id="gestoreDetail" class="detail hidden">
         <div id="gestoreInfo"></div>
+
+        <section id="storico" class="storico" aria-labelledby="storicoTitle">
+          <h3 id="storicoTitle">Andamento prezzi</h3>
+          <div class="storico-filters">
+            <div class="storico-periodi" role="group" aria-label="Periodo">
+              <button type="button" class="view-btn" data-periodo="settimana" aria-pressed="false">Settimana</button>
+              <button type="button" class="view-btn" data-periodo="mese" aria-pressed="false">Mese</button>
+              <button type="button" class="view-btn active" data-periodo="anno" aria-pressed="true">Anno</button>
+              <button type="button" class="view-btn" data-periodo="custom" aria-pressed="false">Personalizzato</button>
+            </div>
+            <div class="field storico-fuel">
+              <label for="storicoFuel">Carburante</label>
+              <select id="storicoFuel"></select>
+            </div>
+          </div>
+          <form id="storicoCustom" class="storico-custom hidden">
+            <div class="field">
+              <label for="storicoDal">Dal</label>
+              <input id="storicoDal" type="date" required />
+            </div>
+            <div class="field">
+              <label for="storicoAl">Al</label>
+              <input id="storicoAl" type="date" required />
+            </div>
+            <button type="submit">Mostra</button>
+          </form>
+
+          <p id="storicoStatus" class="status" role="status"></p>
+
+          <div id="storicoBody" class="storico-body hidden">
+            <p id="storicoPartial" class="storico-note hidden"></p>
+            <div id="storicoChartBox" class="storico-chart">
+              <canvas id="storicoCanvas" role="img"></canvas>
+            </div>
+            <div class="wrap-x">
+              <table class="results-table storico-stats">
+                <thead>
+                  <tr><th>Tipo</th><th>Minimo</th><th>Massimo</th><th>Media</th><th>Variazione</th></tr>
+                </thead>
+                <tbody id="storicoStatsBody"></tbody>
+              </table>
+            </div>
+            <details class="storico-data">
+              <summary>Mostra i prezzi giorno per giorno</summary>
+              <div class="wrap-x">
+                <table class="results-table">
+                  <thead id="storicoDataHead"></thead>
+                  <tbody id="storicoDataBody"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        </section>
+
         <div id="gestoreMap" class="map map-small"></div>
       </div>
     </section>
@@ -180,6 +234,11 @@
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
     crossorigin=""
+  ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js"
+    integrity="sha384-15+MaZPOQzB6LgzespevqKOM2SRE6r5627BhWsFOtm0OQQS0adbw35Gsmt3mxPVE"
+    crossorigin="anonymous"
   ></script>
   <script src="config.js"></script>
   <script src="app.js"></script>

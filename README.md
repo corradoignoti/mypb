@@ -239,7 +239,16 @@ buttons). Two tabs:
   Ordina per, Ordine, Tipo. Results show as a table (tap a row for
   details) or an OpenStreetMap/Leaflet map with numbered pins. Numbers
   display with Italian decimal notation (`1,959`).
-- **Cerca gestore** — look up a single station by `idImpianto`.
+- **Cerca gestore** — look up a single station by `idImpianto`. Its
+  **Andamento prezzi** section charts the price history from
+  `/gestore/<id>/storico` with [Chart.js](https://www.chartjs.org/) (loaded
+  from jsDelivr with an SRI hash; if it fails to load, statistics and the
+  daily table still work). It shows one fuel at a time, as two step lines for
+  self and servito; a day without data breaks the line. Above the chart are
+  the period presets (Settimana / Mese / Anno / Personalizzato, the last
+  limited to the past 365 days) and the fuel picker. Below it are min / max /
+  media / variazione per series, a "Dati parziali" note when some days have
+  no data, and a collapsible day-by-day table.
 
 `about.html` and `privacy.html` are linked from the footer.
 `privacy-ios.html` is the privacy policy of the iOS app (its App Store

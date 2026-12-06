@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 MyPB finds nearby Italian fuel stations (impianti) and compares prices. Two independent parts:
 
 - `mypb-api/` — single-file Flask API (`app.py`) over a SQLite db `mypb.db`, Swagger docs via flasgger at `/apidocs/`. Being migrated to PostgreSQL: the batch jobs in `mypb-api/jobs/` already load it (schema in `mypb-api/migrations/`); `/status`, `/gestore` and `/aroundme` read SQLite or PostgreSQL according to `DB_BACKEND` (`sqlite` default | `postgres`), through the `load_*()` functions in `app.py`, which must return identical values on both backends (`scripts/compare_backends.py` diffs every response byte for byte). `/gestore/<id>/storico` and the `storicoDal`/`storicoAl` fields of `/status` always read PostgreSQL through a lazily created `psycopg_pool` pool (`pg_pool()`).
-- `frontend/` — plain HTML/CSS/JS PWA, no build step, no framework. Italian UI, Material Design 3 styling, Leaflet/OpenStreetMap map, Nominatim for address geocoding.
+- `frontend/` — plain HTML/CSS/JS PWA, no build step, no framework. Italian UI, Material Design 3 styling, Leaflet/OpenStreetMap map, Nominatim for address geocoding, Chart.js (CDN + SRI) for the price history in the gestore tab. Chart colors come from CSS custom properties (`--series-self`, `--series-servito`, `--chart-grid`, `--chart-axis`, light and dark values), read at render time; self/servito keep their color whatever is shown. The aroundme table/map toggle is `.view-btn[data-view]`; the history period buttons reuse `.view-btn` with `data-periodo`, so scope selectors by data attribute.
 
 No test suite, linter, or formatter is configured.
 
