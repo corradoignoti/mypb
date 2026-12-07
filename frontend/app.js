@@ -435,10 +435,12 @@ function renderGestore(data) {
 
 // ---- price history ("Andamento prezzi", gestore tab) ----
 // GET /gestore/<id>/storico: one series per (carburante, isSelf) with a
-// point per day (prezzo null = no data that day) and its statistiche. The
-// chart shows one fuel at a time (fuels sit far apart on a price scale, a
-// shared axis would flatten the variations that matter), self and servito
-// as two step lines: a price holds until the next change.
+// point per day and its statistiche. On days without data the API carries
+// the last recorded price (dataPrezzo = the day it comes from), so prezzo is
+// null only before the first known price. The chart shows one fuel at a time
+// (fuels sit far apart on a price scale, a shared axis would flatten the
+// variations that matter), self and servito as two step lines: a price holds
+// until the next change; carried stretches are dashed.
 const storicoEl = {
   status: document.getElementById("storicoStatus"),
   body: document.getElementById("storicoBody"),
@@ -620,14 +622,21 @@ function formatPrice(n) {
   return n.toLocaleString("it-IT", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 }
 
+// a point whose price was recorded on an earlier day (carried by the API)
+const isCarried = (p) => p.prezzo !== null && p.dataPrezzo != null && p.dataPrezzo !== p.data;
+
 function renderStoricoPartial(sel) {
   const st = sel.map((s) => s.statistiche);
   const conDati = Math.max(...st.map((x) => x.giorniConDati));
   const totali = st[0].giorniTotali;
   const partial = conDati < totali;
+  // days before the first known price have no value at all
+  const uncovered = st.some((x) => (x.giorniCoperti ?? x.giorniConDati) < totali);
   storicoEl.partial.classList.toggle("hidden", !partial);
   storicoEl.partial.textContent = partial
-    ? `Dati parziali: ${conDati} ${conDati === 1 ? "giorno" : "giorni"} su ${totali} ${conDati === 1 ? "ha" : "hanno"} un prezzo. Nei giorni senza dati la linea si interrompe.`
+    ? `Dati parziali: ${conDati} ${conDati === 1 ? "giorno" : "giorni"} su ${totali} ${conDati === 1 ? "ha" : "hanno"} un prezzo registrato. ` +
+      "Negli altri vale l'ultimo prezzo registrato (linea tratteggiata)" +
+      (uncovered ? "; prima del primo prezzo registrato non ci sono dati." : ".")
     : "";
 }
 
@@ -663,12 +672,14 @@ function renderStoricoChart(sel) {
 
   const datasets = sel.map((s) => {
     const values = s.punti.map((p) => p.prezzo);
+    const carried = s.punti.map(isCarried);
     let last = -1;
     values.forEach((v, i) => { if (v !== null) last = i; });
     const color = tok(seriesColorVar(s));
     return {
       label: seriesName(s),
       data: values,
+      punti: s.punti,
       lastIndex: last,
       borderColor: color,
       backgroundColor: color,
@@ -676,7 +687,10 @@ function renderStoricoChart(sel) {
       borderJoinStyle: "round",
       borderCapStyle: "round",
       stepped: "before", // horizontal at the day's price, then the jump
-      spanGaps: false, // a day without data breaks the line
+      spanGaps: false, // only before the first known price
+      // the stretch drawn at a carried day's price is dashed: same price,
+      // but nobody recorded it that day
+      segment: { borderDash: (ctx) => (carried[ctx.p1DataIndex] ? [4, 4] : undefined) },
       // dots only where the line can't show the value on its own: the last
       // price (end marker) and isolated days with no neighbour to join
       pointRadius: (ctx) => {
@@ -761,6 +775,10 @@ function renderStoricoChart(sel) {
             title: (items) => formatDayLong(labels[items[0].dataIndex]),
             // the value leads, the series name follows
             label: (item) => `${formatPrice(item.raw)} ${unit}  ${item.dataset.label}`,
+            afterLabel: (item) => {
+              const p = item.dataset.punti[item.dataIndex];
+              return isCarried(p) ? `nessun dato: ultimo prezzo del ${formatDayShort(p.dataPrezzo)}` : "";
+            },
             labelPointStyle: () => ({ pointStyle: "line", rotation: 0 }),
             labelColor: (item) => ({
               borderColor: item.dataset.borderColor,
@@ -878,7 +896,18 @@ function renderStoricoTable(sel) {
   const rows = [];
   for (let i = days.length - 1; i >= 0; i--) { // newest first
     const tr = document.createElement("tr");
-    tr.append(cell(formatDayFull(days[i])), ...sel.map((s) => cell(formatPrice(s.punti[i].prezzo))));
+    tr.append(
+      cell(formatDayFull(days[i])),
+      ...sel.map((s) => {
+        const p = s.punti[i];
+        const td = cell(formatPrice(p.prezzo));
+        if (isCarried(p)) {
+          td.classList.add("carried");
+          td.title = `Nessun dato: ultimo prezzo del ${formatDayFull(p.dataPrezzo)}`;
+        }
+        return td;
+      })
+    );
     rows.push(tr);
   }
   storicoEl.dataBody.replaceChildren(...rows);

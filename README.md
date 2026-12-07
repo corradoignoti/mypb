@@ -143,12 +143,19 @@ contract for the apps: [MyPB – Storico prezzi: piano e contratto API v1](https
 | `fuel` | no | — | exact `descCarburante` |
 | `self` | no | — | `0` (servito) / `1` (self) |
 
-One series per (`carburante`, `isSelf`) seen in the period, with one point
-per day (`prezzo` is a number, or `null` on days without data) and
-`statistiche`: `min`/`max` with the first day they occur (`dataMin`,
-`dataMax`), `media` of the days with data, `primo`, `ultimo`,
-`variazioneAssoluta` (`ultimo - primo`), `variazionePerc` (2 decimals),
-`giorniConDati`, `giorniTotali`. `serie` is empty when the station has no
+One series per (`carburante`, `isSelf`) with at least one price recorded in
+the period, with one point per day. A day without a row means the price did
+not change, so it carries the last recorded price, also one from before the
+period, with no day limit: `prezzo` is the price in force that day and
+`dataPrezzo` the day it comes from (equal to `data` when recorded that day);
+both are `null` only before the first known price. `statistiche` cover every
+day with a price, carried ones included (a price that held 20 days weighs 20
+days in `media`): `min`/`max` with the first day of the period they occur
+(`dataMin`, `dataMax`), `media`, `primo` (price in force on the first day
+with one), `ultimo` (price in force on the last day), `variazioneAssoluta`
+(`ultimo - primo`), `variazionePerc` (2 decimals), `giorniConDati` (days with
+a price recorded that day), `giorniCoperti` (days with a price, recorded or
+carried), `giorniTotali`. `serie` is empty when the station has no
 history in the period; `404` for an unknown station. `giorniDisponibili` is
 the number of days of the period present in the history for any station:
 `0` means there is no MIMIT data for the period yet (e.g. a quarter the
