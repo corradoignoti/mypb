@@ -474,14 +474,37 @@ def periodo_range(args, today):
     return periodo, dal, al
 
 
+def carry_forward(points, previous):
+    """Carry the last known price over the days without data.
+
+    A day without a row for the series means its price did not change: it
+    holds until the next one. points = [(date, Decimal|None)] in date order;
+    previous = (date, Decimal) of the last price before the period, or None.
+    Returns [(date, price, price_day)], price_day being the day the price
+    comes from (== date when it was recorded that day); price and price_day
+    are None only before the first known price.
+    """
+    last = previous
+    carried = []
+    for d, p in points:
+        if p is not None:
+            last = (d, p)
+        carried.append((d, last[1], last[0]) if last else (d, None, None))
+    return carried
+
+
 def statistiche(punti, giorni_totali):
-    """Statistics of one series; punti = [(date, Decimal|None)] in date order."""
-    valori = [(d, p) for d, p in punti if p is not None]
+    """Statistics of one series over every day with a price, recorded or
+    carried (see carry_forward): a price that held for 20 days weighs 20 days in
+    the mean. punti = [(date, Decimal|None, date|None)] in date order."""
+    valori = [(d, p) for d, p, _ in punti if p is not None]
     stats = {
         "min": None, "dataMin": None, "max": None, "dataMax": None,
         "media": None, "primo": None, "ultimo": None,
         "variazioneAssoluta": None, "variazionePerc": None,
-        "giorniConDati": len(valori), "giorniTotali": giorni_totali,
+        "giorniConDati": sum(1 for d, p, dp in punti if p is not None and dp == d),
+        "giorniCoperti": len(valori),
+        "giorniTotali": giorni_totali,
     }
     if not valori:
         return stats
@@ -549,8 +572,11 @@ def storico(id_impianto):
       200:
         description: >
           Una serie per (carburante, isSelf) con un punto per ogni giorno del
-          periodo; prezzo null = nessun dato quel giorno. serie vuota se
-          l'impianto non ha storico nel periodo.
+          periodo. Nei giorni senza dati vale l'ultimo prezzo registrato
+          (anche prima del periodo), senza limite di giorni; dataPrezzo dice
+          da quale giorno viene. Ci sono solo le serie con almeno un prezzo
+          registrato nel periodo; serie vuota se l'impianto non ha storico
+          nel periodo.
         schema:
           type: object
           properties:
@@ -578,21 +604,39 @@ def storico(id_impianto):
                       type: object
                       properties:
                         data: {type: string, format: date}
-                        prezzo: {type: number, x-nullable: true}
+                        prezzo:
+                          type: number
+                          x-nullable: true
+                          description: >
+                            prezzo in vigore quel giorno: nei giorni senza dati
+                            è l'ultimo prezzo registrato, anche se precedente
+                            al periodo; null solo prima del primo prezzo noto
+                        dataPrezzo:
+                          type: string
+                          format: date
+                          x-nullable: true
+                          description: >
+                            giorno a cui risale il prezzo: uguale a data se
+                            registrato quel giorno, precedente se riportato;
+                            null quando prezzo è null
                   statistiche:
                     type: object
-                    description: tutti null (tranne i conteggi) se la serie non ha dati
+                    description: >
+                      calcolate su tutti i giorni con un prezzo, registrato o
+                      riportato; tutti null (tranne i conteggi) se la serie
+                      non ha prezzi
                     properties:
                       min: {type: number, x-nullable: true}
-                      dataMin: {type: string, format: date, x-nullable: true, description: primo giorno con il prezzo minimo}
+                      dataMin: {type: string, format: date, x-nullable: true, description: primo giorno del periodo con il prezzo minimo}
                       max: {type: number, x-nullable: true}
-                      dataMax: {type: string, format: date, x-nullable: true, description: primo giorno con il prezzo massimo}
-                      media: {type: number, x-nullable: true, description: media dei prezzi giornalieri dei soli giorni con dati}
-                      primo: {type: number, x-nullable: true}
-                      ultimo: {type: number, x-nullable: true}
+                      dataMax: {type: string, format: date, x-nullable: true, description: primo giorno del periodo con il prezzo massimo}
+                      media: {type: number, x-nullable: true, description: media dei prezzi giornalieri, giorni riportati compresi}
+                      primo: {type: number, x-nullable: true, description: prezzo in vigore il primo giorno con un prezzo}
+                      ultimo: {type: number, x-nullable: true, description: prezzo in vigore l'ultimo giorno del periodo}
                       variazioneAssoluta: {type: number, x-nullable: true, description: ultimo - primo}
                       variazionePerc: {type: number, x-nullable: true, description: (ultimo - primo) / primo * 100, 2 decimali}
-                      giorniConDati: {type: integer}
+                      giorniConDati: {type: integer, description: giorni con un prezzo registrato quel giorno}
+                      giorniCoperti: {type: integer, description: giorni con un prezzo, registrato o riportato}
                       giorniTotali: {type: integer}
       400:
         description: parametri non validi
@@ -655,6 +699,18 @@ def storico(id_impianto):
                 "ORDER BY s.carburante, s.is_self, g.data",
                 params,
             ).fetchall()
+            # last price of each series before the period, carried into its
+            # first days (partitions are kept 13 months, so it looks back at
+            # most that far)
+            previous = {
+                (carburante, self_flag): (data, prezzo)
+                for carburante, self_flag, data, prezzo in conn.execute(
+                    "SELECT DISTINCT ON (carburante, is_self) carburante, is_self, data, prezzo "
+                    "FROM prezzi_storico WHERE id_impianto = %(id)s AND data < %(dal)s" + filtri +
+                    " ORDER BY carburante, is_self, data DESC",
+                    params,
+                ).fetchall()
+            }
     except Exception:
         app.logger.exception("storico: query failed")
         return jsonify({"error": "price history is not available"}), 503
@@ -665,6 +721,8 @@ def storico(id_impianto):
         if not serie or (serie[-1]["carburante"], serie[-1]["_self"]) != (carburante, self_flag):
             serie.append({"carburante": carburante, "_self": self_flag, "_punti": []})
         serie[-1]["_punti"].append((data, prezzo))
+    for s in serie:
+        s["_punti"] = carry_forward(s["_punti"], previous.get((s["carburante"], s["_self"])))
 
     return jsonify({
         "idImpianto": id_impianto,
@@ -677,8 +735,12 @@ def storico(id_impianto):
                 "carburante": s["carburante"],
                 "isSelf": "1" if s["_self"] else "0",
                 "punti": [
-                    {"data": d.isoformat(), "prezzo": float(p) if p is not None else None}
-                    for d, p in s["_punti"]
+                    {
+                        "data": d.isoformat(),
+                        "prezzo": float(p) if p is not None else None,
+                        "dataPrezzo": dp.isoformat() if dp is not None else None,
+                    }
+                    for d, p, dp in s["_punti"]
                 ],
                 "statistiche": statistiche(s["_punti"], giorni_totali),
             }

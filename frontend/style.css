@@ -814,6 +814,8 @@ img.brand-logo {
 }
 
 .storico-data table td { font-variant-numeric: tabular-nums; }
+/* price carried from an earlier day: no data recorded that day */
+.storico-data table td.carried { color: var(--muted); font-style: italic; }
 
 /* ---- "Il più economico in zona" (aroundme) ---- */
 .cheapest-card {
