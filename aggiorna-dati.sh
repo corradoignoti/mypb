@@ -8,9 +8,12 @@
 #   2. mypb-api/import_source_files.sh  -> mypb-api/mypb.db (SQLite)
 #   3. jobs.daily --source-dir          -> PostgreSQL: migrations, current
 #                                          prices, price history, partitions
-#   4. backup-db.sh                     -> backups/ (PostgreSQL dump)
+#   4. jobs.import_pun                  -> PostgreSQL: EV charging stations (PUN)
+#   5. backup-db.sh                     -> backups/ (PostgreSQL dump)
 # Any failing step stops the script (exit code != 0), so a bad download
-# never reaches the databases.
+# never reaches the databases. Step 4 is the exception: the PUN is another
+# source, so its failure is logged and the script goes on (yesterday's
+# charging stations stay in place).
 #
 # Usage: ./aggiorna-dati.sh
 # Cron:  30 9 * * * /path/to/mypb/aggiorna-dati.sh >> /path/to/mypb/aggiorna-dati.log 2>&1
@@ -38,5 +41,7 @@ echo "== $(date "+%Y-%m-%dT%H:%M:%S%z") start"
 docker compose run --rm -T \
     -v "$PWD/mypb-api/source-files:/app/source-files:ro" \
     api python -m jobs.daily --source-dir source-files
+docker compose run --rm -T api python -m jobs.import_pun \
+    || echo "aggiorna-dati: warning: jobs.import_pun failed, keeping the previous charging stations" >&2
 ./backup-db.sh
 echo "== $(date "+%Y-%m-%dT%H:%M:%S%z") end"

@@ -126,6 +126,14 @@ version is in the stores; the web frontend keeps using the unprefixed ones.
 
 Full registry data + all fuel prices for one station.
 
+An EV charging station (`idImpianto` `ev-<PUN locationId>`, see
+[EV charging stations](#ev-charging-stations)) has the same fields with
+`prezzi: []` and `connettori`: one entry per (`presa`, `corrente`,
+`potenzaKw`) with `quanti`, the number of such connectors, highest power
+first. `presa` is the OCPI connector standard (e.g. `IEC_62196_T2`),
+`corrente` `AC` or `DC`, `potenzaKw` the max power in kW (`null` if unknown).
+`503` when PostgreSQL is unavailable.
+
 ```bash
 curl "http://localhost:5000/gestore/59183"
 ```
@@ -173,14 +181,23 @@ Stations within a radius of a point.
 |----------|----------|---------|-------|
 | `lat`, `lon` | yes | — | client coordinates |
 | `radius` | no | `5` | km |
-| `sort`   | no | `alpha` | `alpha` (by nomeImpianto) or `price` (cheapest first, ties broken by distance) |
+| `sort`   | no | `alpha` (`distance` with `fuel=Elettrico`) | `alpha` (by nomeImpianto), `price` (cheapest first, ties broken by distance) or `distance` (nearest first) |
 | `order`  | no | `asc` | `asc` / `desc` |
-| `fuel`   | required if `sort=price` | — | e.g. `Benzina`, `Gasolio` |
-| `self`   | no | — | `0` (servito) / `1` (self) |
+| `fuel`   | required if `sort=price` | — | e.g. `Benzina`, `Gasolio`; `Elettrico` for EV charging stations |
+| `self`   | no | — | `0` (servito) / `1` (self); refused with `fuel=Elettrico` |
+| `potenza` | no | — | only with `fuel=Elettrico`: `ac`, `dc` (below 150 kW) or `hpc` (DC from 150 kW), stations with at least one such connector |
 | `limit`  | no | — | max results, applied after sorting |
 
 `count` is the number of results returned, `total` the number of stations
 within the radius (they differ only when `limit` cuts the list).
+
+With `fuel=Elettrico` the results are EV charging stations instead of fuel
+stations, in the same shape: `sort` must be `distance`, there is no `prezzo`,
+and `potenzaMaxKw` is the highest power of their connectors in kW (of the
+`potenza` class when given; `null` if unknown). The PUN has no station name,
+so `nomeImpianto`, `gestore` and `bandiera` are the operator; `bandieraLogo`
+and `tipoImpianto` are `null`, `provincia` is the full name ("Milano").
+`503` when PostgreSQL is unavailable.
 
 ```bash
 curl "http://localhost:5000/aroundme?lat=37.333935&lon=13.595533&radius=5&sort=price&fuel=Benzina"
@@ -214,6 +231,8 @@ Prices update status, shown in the frontend footer.
 - `storicoDal`, `storicoAl` — first and last day of price history
   (`yyyy-mm-dd`, from PostgreSQL), `null` when there is none or PostgreSQL
   is unavailable
+- `ricaricaAggiornataAl` — ISO 8601 UTC timestamp of the last import of the
+  EV charging stations, `null` likewise
 
 The first two come from the `import_info` table written by
 `import_source_files.sh`; they are `null` for a db imported before that
@@ -224,6 +243,24 @@ curl "http://localhost:5000/status"
 ```
 
 Interactive Swagger docs: `http://localhost:5000/apidocs/`
+
+### EV charging stations
+
+`fuel=Elettrico` in `/aroundme` and `ev-` ids in `/gestore` serve the EV
+charging points of the [PUN](https://www.piattaformaunicanazionale.it/)
+(Piattaforma Unica Nazionale, GSE), CC BY 4.0: credit "Dati colonnine: GSE,
+Piattaforma Unica Nazionale". `jobs.import_pun` (a non-blocking step of
+`aggiorna-dati.sh`) downloads them every day into PostgreSQL
+(`ricarica_stazioni`, one row per PUN location, and `ricarica_connettori`);
+a failed import keeps the previous day's data. The PUN has no open data file
+anymore: the job calls its portal API with guest Cognito credentials (about
+900 requests, a few minutes). No prices for now: the PUN tariffs are rare and
+incomplete. Full contract for the apps:
+[MyPB API: Elettrico](https://claude.ai/artifact/B5vwxZkoux1gijQMWFg7Ge).
+
+```bash
+curl "http://localhost:5000/v1/aroundme?lat=45.4642&lon=9.19&radius=2&fuel=Elettrico&potenza=dc&limit=5"
+```
 
 ### Run locally
 
