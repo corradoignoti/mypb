@@ -20,7 +20,9 @@ compatible once an app version has shipped):
       -> prices update status: MIMIT extraction date of prezzo_alle_8,
          when it was imported, and the latest dtComu among the prices;
          storicoDal/storicoAl: first and last day of price history
-         (from PostgreSQL; null when there is none or it is unreachable).
+         (from PostgreSQL; null when there is none or it is unreachable);
+         ricaricaAggiornataAl: when the EV charging stations were last
+         imported from the PUN (ISO 8601 UTC; null likewise).
 
   GET /gestore/<id_impianto>/storico?periodo=settimana|mese|anno|custom
               &dal=<yyyy-mm-dd>&al=<yyyy-mm-dd>&fuel=<descCarburante>&self=0|1
@@ -37,15 +39,26 @@ compatible once an app version has shipped):
 
   GET /gestore/<id_impianto>
       -> anagrafica row + all fuel prices for that impianto.
+         For an EV charging station (idImpianto "ev-<PUN locationId>",
+         PostgreSQL only): the same fields, prezzi [] and connettori
+         (presa, corrente AC|DC, potenzaKw, quanti), highest power first.
 
-  GET /aroundme?lat=<f>&lon=<f>&radius=<km>&sort=alpha|price&order=asc|desc
-              &fuel=<descCarburante>&self=0|1&limit=<n>
+  GET /aroundme?lat=<f>&lon=<f>&radius=<km>&sort=alpha|price|distance
+              &order=asc|desc&fuel=<descCarburante>&self=0|1
+              &potenza=ac|dc|hpc&limit=<n>
       -> impianti within radius km of (lat, lon).
       sort=alpha (default): alphabetical by "Nome Impianto".
       sort=price: cheapest first (ascending) by min(prezzo) of `fuel`
                   (fuel is required for sort=price; self=0/1 optional
                   to restrict to servito/self).
-      order flips either sort (asc default, or desc).
+      sort=distance: nearest first.
+      order flips any sort (asc default, or desc).
+      fuel=Elettrico: EV charging stations (PUN, read from PostgreSQL)
+                  instead of fuel stations, in the same shape: no prezzo,
+                  potenzaMaxKw (highest connector power, kW) instead.
+                  sort must be distance (its default); self is refused;
+                  potenza=ac|dc|hpc keeps the stations with a connector of
+                  that class (dc below 150 kW, hpc from 150 kW).
       limit (optional, > 0) keeps only the first n results after sorting;
       count is the number returned, total the number within the radius.
 
@@ -86,6 +99,18 @@ TZ = ZoneInfo("Europe/Rome")
 PERIODI = {"settimana": 7, "mese": 30, "anno": 365}
 STORICO_MAX_GIORNI = 365
 LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logos")
+
+# EV charging stations (PUN, loaded into PostgreSQL by jobs.import_pun): the
+# "fuel" that selects them in /aroundme, the idImpianto prefix that tells them
+# apart from MIMIT impianti, and the power classes of the potenza filter
+ELETTRICO = "Elettrico"
+EV_PREFIX = "ev-"
+HPC_MIN_KW = 150
+POTENZA_SQL = {
+    "ac": "c.corrente = 'AC'",
+    "dc": f"c.corrente = 'DC' AND (c.potenza_kw IS NULL OR c.potenza_kw < {HPC_MIN_KW})",
+    "hpc": f"c.corrente = 'DC' AND c.potenza_kw >= {HPC_MIN_KW}",
+}
 
 # lowercased, trimmed Bandiera -> file in LOGO_DIR (see logos/SOURCES.md)
 BRAND_LOGOS = {
@@ -288,6 +313,65 @@ def load_min_prezzi(fuel, is_self):
     return {r["idImpianto"]: r["minPrezzo"] for r in rows}
 
 
+# ---- EV charging stations (always PostgreSQL) -------------------------------
+
+def load_ricarica_bbox(lat_min, lat_max, lon_min, lon_max, potenza):
+    """Charging stations inside the bounding box with potenza_max (Decimal or
+    None): the highest power of their connectors, of the potenza class only
+    when given; with potenza, stations without such a connector are left out."""
+    on = f" AND {POTENZA_SQL[potenza]}" if potenza else ""
+    having = " HAVING count(c.id_location) > 0" if potenza else ""
+    return pg_rows(
+        "SELECT s.id_location, s.operatore, s.indirizzo, s.comune, s.provincia, "
+        "s.latitudine, s.longitudine, max(c.potenza_kw) AS potenza_max "
+        "FROM ricarica_stazioni s "
+        f"LEFT JOIN ricarica_connettori c ON c.id_location = s.id_location{on} "
+        "WHERE s.latitudine BETWEEN %s AND %s AND s.longitudine BETWEEN %s AND %s "
+        "GROUP BY s.id_location" + having + " ORDER BY s.id_location",
+        (lat_min, lat_max, lon_min, lon_max),
+    )
+
+
+def load_ricarica(id_location):
+    """(station row, [connector groups]) of one charging station, or None."""
+    rows = pg_rows(
+        "SELECT id_location, operatore, indirizzo, comune, provincia, latitudine, longitudine "
+        "FROM ricarica_stazioni WHERE id_location = %s",
+        (id_location,),
+    )
+    if not rows:
+        return None
+    connettori = pg_rows(
+        "SELECT presa, corrente, potenza_kw, count(*) AS quanti FROM ricarica_connettori "
+        "WHERE id_location = %s GROUP BY presa, corrente, potenza_kw "
+        "ORDER BY potenza_kw DESC NULLS LAST, corrente DESC, presa NULLS LAST",
+        (id_location,),
+    )
+    return rows[0], connettori
+
+
+def ricarica_to_impianto(row):
+    """A charging station in the shape of row_to_impianto(): the PUN has no
+    station name, so name, gestore and bandiera are its operator."""
+    return {
+        "idImpianto": EV_PREFIX + row["id_location"],
+        "gestore": row["operatore"],
+        "bandiera": row["operatore"],
+        "bandieraLogo": None,
+        "tipoImpianto": None,
+        "nomeImpianto": row["operatore"],
+        "indirizzo": row["indirizzo"],
+        "comune": row["comune"],
+        "provincia": row["provincia"],
+        "latitudine": str(row["latitudine"]),
+        "longitudine": str(row["longitudine"]),
+    }
+
+
+def kw(value):
+    return float(value) if value is not None else None
+
+
 def oggi():
     """Today's date in Italy (MIMIT data and users are Italian)."""
     return datetime.now(TZ).date()
@@ -349,6 +433,10 @@ def status():
               type: string
               x-nullable: true
               description: ultimo giorno con storico prezzi (aaaa-mm-gg)
+            ricaricaAggiornataAl:
+              type: string
+              x-nullable: true
+              description: timestamp ISO 8601 (UTC) dell'ultimo import delle colonnine di ricarica (PUN)
     """
     data_estrazione = data_importazione = None
     info = load_import_info()
@@ -359,7 +447,7 @@ def status():
 
     ultima_comunicazione = load_ultima_comunicazione()
 
-    storico_dal = storico_al = None
+    storico_dal = storico_al = ricarica_al = None
     try:
         pool = pg_pool()
         if pool is not None:
@@ -367,9 +455,14 @@ def status():
                 storico_dal, storico_al = conn.execute(
                     "SELECT min(data), max(data) FROM storico_snapshot"
                 ).fetchone()
+                row = conn.execute(
+                    "SELECT imported_at FROM import_info WHERE nome = 'pun'"
+                ).fetchone()
+                if row:
+                    ricarica_al = row[0].astimezone(timezone.utc).isoformat(timespec="seconds")
     except Exception:
         # /status must keep working without PostgreSQL
-        app.logger.exception("status: storico range unavailable")
+        app.logger.exception("status: storico range / ricarica date unavailable")
 
     return jsonify({
         "dataEstrazione": data_estrazione,
@@ -377,6 +470,7 @@ def status():
         "ultimaComunicazione": ultima_comunicazione,
         "storicoDal": storico_dal.isoformat() if storico_dal else None,
         "storicoAl": storico_al.isoformat() if storico_al else None,
+        "ricaricaAggiornataAl": ricarica_al,
     })
 
 
@@ -424,9 +518,35 @@ def gestore(id_impianto):
                   prezzo: {type: string}
                   isSelf: {type: string}
                   dataComunicazione: {type: string}
+            connettori:
+              type: array
+              description: >
+                solo per le colonnine di ricarica (idImpianto "ev-..."): un gruppo
+                per presa, corrente e potenza, dalla potenza più alta
+              items:
+                type: object
+                properties:
+                  presa:
+                    type: string
+                    x-nullable: true
+                    description: standard OCPI del connettore (es. IEC_62196_T2)
+                  corrente:
+                    type: string
+                    enum: [AC, DC]
+                  potenzaKw:
+                    type: number
+                    x-nullable: true
+                  quanti:
+                    type: integer
+                    description: connettori uguali nella stazione
       404:
         description: idImpianto non trovato
+      503:
+        description: colonnine di ricarica non disponibili (PostgreSQL non raggiungibile)
     """
+    if id_impianto.startswith(EV_PREFIX):
+        return gestore_ricarica(id_impianto[len(EV_PREFIX):])
+
     row = load_impianto(id_impianto)
     if row is None:
         return jsonify({"error": "idImpianto not found"}), 404
@@ -442,6 +562,28 @@ def gestore(id_impianto):
             "dataComunicazione": p["dtComu"],
         }
         for p in prezzi
+    ]
+    return jsonify(data)
+
+
+def gestore_ricarica(id_location):
+    """/gestore for a charging station: no prices, its connectors instead."""
+    if pg_pool() is None:
+        return jsonify({"error": "charging stations are not available"}), 503
+    try:
+        found = load_ricarica(id_location)
+    except Exception:
+        app.logger.exception("gestore: ricarica query failed")
+        return jsonify({"error": "charging stations are not available"}), 503
+    if found is None:
+        return jsonify({"error": "idImpianto not found"}), 404
+    row, connettori = found
+    data = ricarica_to_impianto(row)
+    data["prezzi"] = []
+    data["connettori"] = [
+        {"presa": c["presa"], "corrente": c["corrente"],
+         "potenzaKw": kw(c["potenza_kw"]), "quanti": c["quanti"]}
+        for c in connettori
     ]
     return jsonify(data)
 
@@ -777,10 +919,12 @@ def aroundme():
       - name: sort
         in: query
         type: string
-        enum: [alpha, price]
+        enum: [alpha, price, distance]
         required: false
-        default: alpha
-        description: alpha = alfabetico su nomeImpianto; price = dal meno caro (richiede fuel)
+        default: alpha (distance con fuel=Elettrico)
+        description: >
+          alpha = alfabetico su nomeImpianto; price = dal meno caro (richiede fuel);
+          distance = dal più vicino (l'unico ammesso con fuel=Elettrico)
       - name: order
         in: query
         type: string
@@ -791,13 +935,23 @@ def aroundme():
         in: query
         type: string
         required: false
-        description: descCarburante, obbligatorio se sort=price (es. Benzina, Gasolio)
+        description: >
+          descCarburante, obbligatorio se sort=price (es. Benzina, Gasolio);
+          Elettrico = colonnine di ricarica (PUN) al posto dei distributori
       - name: self
         in: query
         type: string
         enum: ["0", "1"]
         required: false
-        description: filtra isSelf (0=servito, 1=self)
+        description: filtra isSelf (0=servito, 1=self); non ammesso con fuel=Elettrico
+      - name: potenza
+        in: query
+        type: string
+        enum: [ac, dc, hpc]
+        required: false
+        description: >
+          solo con fuel=Elettrico: stazioni con almeno un connettore della classe
+          (ac = corrente alternata, dc = continua sotto i 150 kW, hpc = continua da 150 kW)
       - name: limit
         in: query
         type: integer
@@ -838,8 +992,16 @@ def aroundme():
                   nomeImpianto: {type: string}
                   distanceKm: {type: number}
                   prezzo: {type: number}
+                  potenzaMaxKw:
+                    type: number
+                    x-nullable: true
+                    description: >
+                      solo con fuel=Elettrico: potenza massima dei connettori in kW
+                      (della classe scelta con potenza)
       400:
         description: parametri mancanti o non validi
+      503:
+        description: colonnine di ricarica non disponibili (PostgreSQL non raggiungibile)
     """
     try:
         lat = float(request.args["lat"])
@@ -854,21 +1016,35 @@ def aroundme():
     if radius_km <= 0:
         return jsonify({"error": "radius must be > 0"}), 400
 
-    sort = request.args.get("sort", "alpha").lower()
-    if sort not in ("alpha", "price"):
-        return jsonify({"error": "sort must be 'alpha' or 'price'"}), 400
+    fuel = request.args.get("fuel")
+    elettrico = fuel == ELETTRICO
+
+    sort = request.args.get("sort", "distance" if elettrico else "alpha").lower()
+    if sort not in ("alpha", "price", "distance"):
+        return jsonify({"error": "sort must be 'alpha', 'price' or 'distance'"}), 400
+    if elettrico and sort != "distance":
+        return jsonify({"error": f"sort must be 'distance' when fuel={ELETTRICO}"}), 400
 
     order = request.args.get("order", "asc").lower()
     if order not in ("asc", "desc"):
         return jsonify({"error": "order must be 'asc' or 'desc'"}), 400
 
-    fuel = request.args.get("fuel")
     if sort == "price" and not fuel:
         return jsonify({"error": "fuel is required when sort=price"}), 400
 
     is_self = request.args.get("self")
     if is_self is not None and is_self not in ("0", "1"):
         return jsonify({"error": "self must be 0 or 1"}), 400
+    if elettrico and is_self is not None:
+        return jsonify({"error": f"self is not allowed when fuel={ELETTRICO}"}), 400
+
+    potenza = request.args.get("potenza")
+    if potenza is not None:
+        potenza = potenza.lower()
+        if not elettrico:
+            return jsonify({"error": f"potenza is allowed only when fuel={ELETTRICO}"}), 400
+        if potenza not in POTENZA_SQL:
+            return jsonify({"error": "potenza must be 'ac', 'dc' or 'hpc'"}), 400
 
     limit = request.args.get("limit")
     if limit is not None:
@@ -881,22 +1057,39 @@ def aroundme():
 
     # bounding-box prefilter (cheap) before exact haversine filter
     deg = radius_km / 111.0  # ~111 km per degree latitude
-    rows = load_impianti_bbox(lat - deg, lat + deg, lon - deg, lon + deg)
-
     results = []
-    for row in rows:
+    if elettrico:
+        if pg_pool() is None:
+            return jsonify({"error": "charging stations are not available"}), 503
         try:
-            rlat = float(row["Latitudine"])
-            rlon = float(row["Longitudine"])
-        except (TypeError, ValueError):
-            continue
-        dist = haversine_km(lat, lon, rlat, rlon)
-        if dist <= radius_km:
-            item = row_to_impianto(row)
-            item["distanceKm"] = round(dist, 3)
-            results.append(item)
+            rows = load_ricarica_bbox(lat - deg, lat + deg, lon - deg, lon + deg, potenza)
+        except Exception:
+            app.logger.exception("aroundme: ricarica query failed")
+            return jsonify({"error": "charging stations are not available"}), 503
+        for row in rows:
+            dist = haversine_km(lat, lon, row["latitudine"], row["longitudine"])
+            if dist <= radius_km:
+                item = ricarica_to_impianto(row)
+                item["distanceKm"] = round(dist, 3)
+                item["potenzaMaxKw"] = kw(row["potenza_max"])
+                results.append(item)
+    else:
+        for row in load_impianti_bbox(lat - deg, lat + deg, lon - deg, lon + deg):
+            try:
+                rlat = float(row["Latitudine"])
+                rlon = float(row["Longitudine"])
+            except (TypeError, ValueError):
+                continue
+            dist = haversine_km(lat, lon, rlat, rlon)
+            if dist <= radius_km:
+                item = row_to_impianto(row)
+                item["distanceKm"] = round(dist, 3)
+                results.append(item)
 
-    if sort == "price":
+    if sort == "distance":
+        # stable sort: ties (same distance) keep the database order
+        results.sort(key=lambda it: it["distanceKm"], reverse=(order == "desc"))
+    elif sort == "price":
         price_map = load_min_prezzi(fuel, is_self)
 
         # impianti with no price for this fuel go last

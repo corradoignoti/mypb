@@ -6,6 +6,7 @@
   jobs.manutenzione     create upcoming partitions, drop expired ones
   jobs.daily            all of the above, after downloading today's CSVs
   jobs.backfill_storico fill prezzi_storico from the MIMIT quarterly archive
+  jobs.import_pun       replace the EV charging stations from the PUN (GSE)
 
 All of them read the connection string from DATABASE_URL.
 """
