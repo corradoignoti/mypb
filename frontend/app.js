@@ -26,9 +26,29 @@ const sortSelect = document.getElementById("sort");
 const fuelField = document.getElementById("fuelField");
 const priceCol = document.getElementById("priceCol");
 
-sortSelect.addEventListener("change", () => {
-  fuelField.classList.toggle("hidden", sortSelect.value !== "price");
-});
+const fuelSelect = document.getElementById("fuel");
+
+// "Elettrico" in the fuel picker searches EV charging stations (PUN) instead
+// of fuel stations: the API allows only sort=distance and no self filter
+// there, and adds the potenza filter (ac | dc < 150 kW | hpc >= 150 kW)
+const ELETTRICO = "Elettrico";
+const EV_PREFIX = "ev-";
+
+function isElettrico() {
+  return fuelSelect.value === ELETTRICO;
+}
+
+function updateSearchMode() {
+  const ev = isElettrico();
+  fuelField.classList.toggle("hidden", !ev && sortSelect.value === "alpha");
+  document.getElementById("sortField").classList.toggle("mode-off", ev);
+  document.getElementById("selfField").classList.toggle("mode-off", ev);
+  document.getElementById("potenzaField").classList.toggle("mode-off", !ev);
+}
+
+sortSelect.addEventListener("change", updateSearchMode);
+fuelSelect.addEventListener("change", updateSearchMode);
+updateSearchMode(); // browsers may restore the selects on reload
 
 // ---- short/advanced search form ----
 const advancedToggle = document.getElementById("advancedToggle");
@@ -166,7 +186,7 @@ aroundmeForm.addEventListener("submit", async (e) => {
   await runAroundmeSearch();
 });
 
-["radius", "sort", "order", "fuel", "self"].forEach((id) => {
+["radius", "sort", "order", "fuel", "self", "potenza"].forEach((id) => {
   document.getElementById(id).addEventListener("change", () => {
     const lat = document.getElementById("lat").value.trim();
     const lon = document.getElementById("lon").value.trim();
@@ -178,14 +198,17 @@ async function runAroundmeSearch() {
   const lat = document.getElementById("lat").value.trim();
   const lon = document.getElementById("lon").value.trim();
   const radius = document.getElementById("radius").value;
-  const sort = sortSelect.value;
+  const ev = isElettrico();
+  const sort = ev ? "distance" : sortSelect.value;
   const order = document.getElementById("order").value;
-  const fuel = document.getElementById("fuel").value;
+  const fuel = fuelSelect.value;
   const self = document.getElementById("self").value;
+  const potenza = document.getElementById("potenza").value;
 
   const params = new URLSearchParams({ lat, lon, radius, sort, order });
-  if (sort === "price") params.set("fuel", fuel);
-  if (self) params.set("self", self);
+  if (ev || sort === "price") params.set("fuel", fuel);
+  if (self && !ev) params.set("self", self);
+  if (potenza && ev) params.set("potenza", potenza);
 
   aroundmeTable.classList.add("hidden");
   cheapestCard.classList.add("hidden");
@@ -195,9 +218,16 @@ async function runAroundmeSearch() {
     const res = await fetch(`${apiBase()}/aroundme?${params}`);
     const data = await res.json();
     if (!res.ok) {
-      setStatus(aroundmeStatus, data.error || "Errore.", true);
+      setStatus(
+        aroundmeStatus,
+        ev && res.status === 503
+          ? "Colonnine di ricarica non disponibili, riprova più tardi."
+          : data.error || "Errore.",
+        true
+      );
       return;
     }
+    data.elettrico = ev; // the response doesn't echo fuel
     lastAroundmeData = data;
     lastAroundmeCenter = { lat: parseFloat(lat), lon: parseFloat(lon) };
     renderAroundme(data);
@@ -222,14 +252,23 @@ function resetToTableView() {
 
 function renderAroundme(data) {
   aroundmeTbody.innerHTML = "";
-  priceCol.classList.toggle("hidden", data.sort !== "price");
+  // last column: price (sort=price) or, for charging stations, max power
+  const showLast = data.elettrico || data.sort === "price";
+  priceCol.textContent = data.elettrico ? "Potenza max (kW)" : "Prezzo";
+  priceCol.classList.toggle("hidden", !showLast);
 
   if (data.results.length === 0) {
-    setStatus(aroundmeStatus, "Nessun impianto trovato nel raggio indicato.");
+    setStatus(
+      aroundmeStatus,
+      data.elettrico
+        ? "Nessuna colonnina di ricarica trovata nel raggio indicato."
+        : "Nessun impianto trovato nel raggio indicato."
+    );
     return;
   }
-  setStatus(aroundmeStatus, `${data.count} impianti entro ${formatNumber(data.radiusKm)} km.`);
-  renderCheapest(data);
+  const what = data.elettrico ? "colonnine di ricarica" : "impianti";
+  setStatus(aroundmeStatus, `${data.count} ${what} entro ${formatNumber(data.radiusKm)} km.`);
+  renderCheapest(data); // none for charging stations: they have no prezzo
 
   data.results.forEach((it, idx) => {
     const tr = document.createElement("tr");
@@ -241,7 +280,7 @@ function renderAroundme(data) {
       <td><span class="brand-cell">${brandBadge(it)}${escapeHtml(it.bandiera || "")}</span></td>
       <td>${escapeHtml(it.comune || "")}</td>
       <td>${formatNumber(it.distanceKm)}</td>
-      <td class="${data.sort === "price" ? "" : "hidden"}">${formatNumber(it.prezzo)}</td>
+      <td class="${showLast ? "" : "hidden"}">${formatNumber(data.elettrico ? it.potenzaMaxKw : it.prezzo)}</td>
     `;
     aroundmeTbody.appendChild(tr);
   });
@@ -396,6 +435,11 @@ gestoreForm.addEventListener("submit", async (e) => {
 });
 
 function renderGestore(data) {
+  if (String(data.idImpianto).startsWith(EV_PREFIX)) {
+    renderRicarica(data);
+    return;
+  }
+  document.getElementById("storico").classList.remove("hidden");
   const rows = (data.prezzi || [])
     .map(
       (p) => `
@@ -431,6 +475,76 @@ function renderGestore(data) {
   gestoreDetail.classList.remove("hidden");
   showGestoreMap(data);
   openStorico(data.idImpianto);
+}
+
+// ---- EV charging station detail (idImpianto "ev-<PUN locationId>") ----
+// The PUN has no station name: nome, gestore and bandiera are all the
+// operator, so only one is shown. No prices and no history (the API answers
+// 404 to /storico): the connectors take the prices' place.
+function renderRicarica(data) {
+  const rows = (data.connettori || [])
+    .map(
+      (c) => `
+      <tr>
+        <td>${escapeHtml(presaLabel(c.presa))}</td>
+        <td>${escapeHtml(c.corrente || "")}</td>
+        <td>${formatNumber(c.potenzaKw)}</td>
+        <td>${formatNumber(c.quanti)}</td>
+      </tr>`
+    )
+    .join("");
+
+  document.getElementById("gestoreInfo").innerHTML = `
+    <h2>${escapeHtml(data.nomeImpianto || "Colonnina di ricarica")}</h2>
+    <dl>
+      <dt>idImpianto</dt><dd>${escapeHtml(data.idImpianto)}</dd>
+      <dt>Operatore</dt><dd><span class="brand-cell">${brandBadge(data)}${escapeHtml(data.gestore || "")}</span></dd>
+      <dt>Indirizzo</dt><dd>${escapeHtml(data.indirizzo || "")}</dd>
+      <dt>Comune</dt><dd>${escapeHtml(data.comune || "")}${data.provincia ? ` (${escapeHtml(data.provincia)})` : ""}</dd>
+      <dt>Coordinate</dt><dd>${escapeHtml(data.latitudine)}, ${escapeHtml(data.longitudine)}</dd>
+    </dl>
+    <div class="wrap-x">
+      <table class="results-table">
+        <thead>
+          <tr><th>Presa</th><th>Corrente</th><th>Potenza (kW)</th><th>Quante</th></tr>
+        </thead>
+        <tbody>${rows || '<tr><td colspan="4">Nessun connettore disponibile.</td></tr>'}</tbody>
+      </table>
+    </div>
+  `;
+  storico.id = null;
+  storico.request++; // drop a history response still in flight
+  document.getElementById("storico").classList.add("hidden");
+  gestoreDetail.classList.remove("hidden");
+  showGestoreMap(data);
+}
+
+// OCPI connector standards (PUN "standard") -> the names drivers know
+const PRESE = {
+  IEC_62196_T1: "Tipo 1",
+  IEC_62196_T1_COMBO: "CCS Combo 1",
+  IEC_62196_T2: "Tipo 2",
+  IEC_62196_T2_COMBO: "CCS Combo 2",
+  IEC_62196_T3A: "Tipo 3A",
+  IEC_62196_T3C: "Tipo 3C",
+  CHADEMO: "CHAdeMO",
+  CHAOJI: "ChaoJi",
+  GBT_AC: "GB/T AC",
+  GBT_DC: "GB/T DC",
+  DOMESTIC_F: "Schuko",
+  DOMESTIC_L: "Presa italiana",
+  TESLA_R: "Tesla",
+  TESLA_S: "Tesla",
+  NACS: "NACS (Tesla)",
+  IEC_60309_2_single_16: "CEE monofase",
+  IEC_60309_2_three_16: "CEE trifase 16 A",
+  IEC_60309_2_three_32: "CEE trifase 32 A",
+  IEC_60309_2_three_64: "CEE trifase 64 A",
+};
+
+function presaLabel(standard) {
+  if (!standard) return "Non indicata";
+  return PRESE[standard] || standard;
 }
 
 // ---- price history ("Andamento prezzi", gestore tab) ----
@@ -1029,9 +1143,12 @@ function showAroundmeMap(data, centerLat, centerLon) {
     const lon = parseFloat(it.longitudine);
     if (Number.isNaN(lat) || Number.isNaN(lon)) return;
 
-    const priceLine = data.sort === "price" && it.prezzo != null
-      ? `<div class="popup-price">€ ${formatNumber(it.prezzo)}</div>`
-      : "";
+    let priceLine = "";
+    if (data.elettrico && it.potenzaMaxKw != null) {
+      priceLine = `<div class="popup-price">Fino a ${formatNumber(it.potenzaMaxKw)} kW</div>`;
+    } else if (data.sort === "price" && it.prezzo != null) {
+      priceLine = `<div class="popup-price">€ ${formatNumber(it.prezzo)}</div>`;
+    }
 
     // the cheapest station's pin is green, as in the apps
     const isCheapest = it.idImpianto === cheapestId;
@@ -1064,12 +1181,12 @@ function showAroundmeMap(data, centerLat, centerLon) {
     })
       .addTo(aroundmeMapObj)
       .bindPopup(`
-        <strong>#${idx + 1} &mdash; ${escapeHtml(it.nomeImpianto || "")}</strong><br>
+        <strong>#${idx + 1} &mdash; ${escapeHtml(data.elettrico ? "Colonnina di ricarica" : it.nomeImpianto || "")}</strong><br>
         <span class="brand-cell">${brandBadge(it)}${escapeHtml(it.bandiera || "")}</span><br>
-        ${escapeHtml(it.gestore || "")}<br>
+        ${data.elettrico ? "" : `${escapeHtml(it.gestore || "")}<br>`}
         ${escapeHtml(it.comune || "")} &mdash; ${formatNumber(it.distanceKm)} km
         ${priceLine}
-        <br><button class="popup-link-btn" data-id="${escapeHtml(it.idImpianto)}">Dettagli e prezzi</button>
+        <br><button class="popup-link-btn" data-id="${escapeHtml(it.idImpianto)}">${data.elettrico ? "Dettagli e prese" : "Dettagli e prezzi"}</button>
         ${navigationLinks(lat, lon)}
       `);
     aroundmeMarkers.push(marker);
@@ -1184,6 +1301,10 @@ if ("serviceWorker" in navigator) {
     }
     if (data.ultimaComunicazione) {
       parts.push(`ultima comunicazione ${data.ultimaComunicazione}`);
+    }
+    const ricarica = data.ricaricaAggiornataAl ? new Date(data.ricaricaAggiornataAl) : null;
+    if (ricarica && !Number.isNaN(ricarica.getTime())) {
+      parts.push(`Colonnine aggiornate al ${ricarica.toLocaleDateString("it-IT")}`);
     }
     if (!parts.length) return;
 
