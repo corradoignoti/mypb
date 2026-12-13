@@ -893,3 +893,7 @@ img.brand-logo {
   font-weight: 700;
   color: var(--text);
 }
+
+/* fields switched off by the search mode (fuel vs Elettrico), independent
+   of .hidden, which the "Ricerca avanzata" toggle owns */
+.mode-off { display: none !important; }

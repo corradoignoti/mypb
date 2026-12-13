@@ -283,13 +283,18 @@ buttons). Two tabs:
   automatically (falls back to a warning explaining why sharing location
   helps if denied/unsupported). Search starts as a short form (Indirizzo,
   Usa posizione, Carburante); "Ricerca avanzata" reveals Lat/Lon, Raggio,
-  Ordina per, Ordine, Tipo. Results show as a table (tap a row for
+  Ordina per (Alfabetico / Prezzo / Distanza), Ordine, Tipo. Results show as a table (tap a row for
   details) or an OpenStreetMap/Leaflet map with numbered pins. Numbers
   display with Italian decimal notation (`1,959`). Above the results, an
   **Il più economico in zona** card highlights the cheapest station for
   the search (lowest price, ties to the nearest, as in the mobile apps;
   none with alphabetical sort): clicking it opens the station's details in
   the table view, or its popup in the map view, where its pin is green.
+  **Elettrico** in the fuel picker searches EV charging stations instead
+  (`fuel=Elettrico`, always nearest first): Ordina per and Tipo are hidden,
+  a Potenza filter (Tutte / AC / DC below 150 kW / HPC from 150 kW, the
+  API's `potenza`) appears, the last column and the map popups show the
+  station's highest power (`potenzaMaxKw`) and there is no cheapest card.
 - **Cerca gestore** — look up a single station by `idImpianto`. Its
   **Andamento prezzi** section charts the price history from
   `/gestore/<id>/storico` with [Chart.js](https://www.chartjs.org/) (loaded
@@ -299,7 +304,15 @@ buttons). Two tabs:
   the period presets (Settimana / Mese / Anno / Personalizzato, the last
   limited to the past 365 days) and the fuel picker. Below it are min / max /
   media / variazione per series, a "Dati parziali" note when some days have
-  no data, and a collapsible day-by-day table.
+  no data, and a collapsible day-by-day table. For a charging station
+  (`ev-…` id) it shows the operator and a table of its connectors (presa
+  with the OCPI standard mapped to its common name, e.g. `IEC_62196_T2_COMBO`
+  → CCS Combo 2, corrente, potenza, quante) instead of prices, and no
+  history.
+
+The footer credits the data sources (MIMIT, GSE PUN as its CC BY 4.0
+licence requires, OpenStreetMap) and shows when prices and charging
+stations were last updated (`/status`).
 
 `about.html` and `privacy.html` are linked from the footer.
 `privacy-ios.html` is the privacy policy of the iOS app (its App Store

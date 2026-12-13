@@ -85,11 +85,12 @@
           <label for="radius">Raggio (km)</label>
           <input id="radius" type="number" value="2" min="0.1" step="0.1" />
         </div>
-        <div class="field advanced hidden">
+        <div class="field advanced hidden" id="sortField">
           <label for="sort">Ordina per</label>
           <select id="sort">
             <option value="alpha">Alfabetico</option>
             <option value="price" selected>Prezzo</option>
+            <option value="distance">Distanza</option>
           </select>
         </div>
         <div class="field advanced hidden">
@@ -106,14 +107,25 @@
             <option value="Gasolio">Gasolio</option>
             <option value="GPL">GPL</option>
             <option value="Metano">Metano</option>
+            <option value="Elettrico">Elettrico</option>
           </select>
         </div>
-        <div class="field advanced hidden">
+        <div class="field advanced hidden" id="selfField">
           <label for="self">Tipo</label>
           <select id="self">
             <option value="">Tutti</option>
             <option value="1">Self</option>
             <option value="0">Servito</option>
+          </select>
+        </div>
+        <!-- only with Elettrico (mode-off otherwise); dc/hpc split at 150 kW as in the API -->
+        <div class="field advanced hidden mode-off" id="potenzaField">
+          <label for="potenza">Potenza</label>
+          <select id="potenza">
+            <option value="">Tutte</option>
+            <option value="ac">AC</option>
+            <option value="dc">DC (sotto 150 kW)</option>
+            <option value="hpc">HPC (da 150 kW)</option>
           </select>
         </div>
 
@@ -238,6 +250,7 @@
     <p>
       MyPB &middot; by <a href="https://github.com/corradoignoti" target="_blank" rel="noopener">Corrado Ignoti</a>
       &middot; Dati carburanti: <a href="https://www.mimit.gov.it/it/open-data/elenco-dataset/carburanti-prezzi-praticati-e-anagrafica-degli-impianti" target="_blank" rel="noopener">MIMIT</a>
+      &middot; Dati colonnine: <a href="https://www.piattaformaunicanazionale.it/" target="_blank" rel="noopener">GSE, Piattaforma Unica Nazionale</a>
       &middot; Mappe: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">&copy; OpenStreetMap</a> contributors
       &middot; <a href="about.html">About</a>
       &middot; <a href="privacy.html">Privacy</a>
