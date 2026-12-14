@@ -1,4 +1,4 @@
-FROM nginx:1.31.3
+FROM nginx:latest
 
 ENV API_BASE_URL=http://localhost:5000
 
