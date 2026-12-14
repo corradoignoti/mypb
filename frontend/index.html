@@ -41,12 +41,49 @@
     </a>
   </header>
 
-  <div id="installBanner" class="install-banner hidden">
-    <img src="icon-192.png" alt="" width="32" height="32" />
-    <p id="installBannerText">Installa MyPB sul telefono per un accesso più rapido.</p>
-    <button type="button" id="installBtn">Installa</button>
-    <button type="button" id="installDismissBtn" class="install-dismiss" aria-label="Chiudi">&times;</button>
-  </div>
+  <aside id="appBanner" class="app-banner hidden" aria-label="App MyPB per smartphone">
+    <span class="app-banner-glow" aria-hidden="true"></span>
+    <div class="app-banner-icon">
+      <img src="icon-192.png" alt="" width="44" height="44" />
+    </div>
+    <div class="app-banner-body">
+      <p class="app-banner-title">MyPB ora è un&rsquo;app!</p>
+      <p class="app-banner-text">Prezzi aggiornati e distributori vicini, sempre in tasca.</p>
+      <ul class="app-banner-platforms" aria-label="Piattaforme disponibili">
+        <li>
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <g fill="currentColor">
+              <path d="M5 10.5a7 7 0 0 1 14 0z"/>
+              <rect x="5" y="11.5" width="14" height="8.5" rx="1.5"/>
+              <rect x="1.5" y="11.5" width="2.5" height="7" rx="1.25"/>
+              <rect x="20" y="11.5" width="2.5" height="7" rx="1.25"/>
+              <rect x="8" y="19" width="2.5" height="4" rx="1.25"/>
+              <rect x="13.5" y="19" width="2.5" height="4" rx="1.25"/>
+            </g>
+            <line x1="7.5" y1="2" x2="9" y2="4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            <line x1="16.5" y1="2" x2="15" y2="4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            <circle cx="9.5" cy="7.8" r="0.9" fill="#2563eb"/>
+            <circle cx="14.5" cy="7.8" r="0.9" fill="#2563eb"/>
+          </svg>
+          Android
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <rect x="6" y="1.5" width="12" height="21" rx="3" fill="none" stroke="currentColor" stroke-width="2"/>
+            <line x1="10.5" y1="18.5" x2="13.5" y2="18.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          iOS
+        </li>
+      </ul>
+    </div>
+    <a class="app-banner-cta" href="https://mypbapp.fizprojects.cc/" target="_blank" rel="noopener">
+      Scarica l&rsquo;app
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </a>
+    <button type="button" id="appBannerDismissBtn" class="app-banner-dismiss" aria-label="Chiudi">&times;</button>
+  </aside>
 
   <nav class="tabs">
     <button class="tab-btn active" data-tab="aroundme">Distributori</button>
