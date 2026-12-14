@@ -10,7 +10,11 @@ services:
       - "9050:5000"
    
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      # Always re-pull the base image (nginx:latest) on build instead of
+      # reusing a stale locally cached copy.
+      pull: true
     container_name: mypb-frontend
     restart: unless-stopped
     environment:
