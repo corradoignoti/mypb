@@ -1229,61 +1229,25 @@ function showGestoreMap(data) {
   setTimeout(() => gestoreMapObj.invalidateSize(), 0);
 }
 
-// ---- install prompt (add to home screen) ----
+// ---- service worker (PWA installability only) ----
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch(() => {
     // installability is best-effort; ignore registration failures
   });
 }
 
-(function setupInstallBanner() {
-  const DISMISS_KEY = "installBannerDismissed";
-  const banner = document.getElementById("installBanner");
-  const installBtn = document.getElementById("installBtn");
-  const dismissBtn = document.getElementById("installDismissBtn");
-  const bannerText = document.getElementById("installBannerText");
+// ---- native app promo banner ----
+(function setupAppBanner() {
+  const DISMISS_KEY = "appBannerDismissed";
+  const banner = document.getElementById("appBanner");
+  const dismissBtn = document.getElementById("appBannerDismissBtn");
+  if (!banner || localStorage.getItem(DISMISS_KEY)) return;
 
-  const isStandalone =
-    window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  if (isStandalone || localStorage.getItem(DISMISS_KEY)) return;
-
-  const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
-
-  function showBanner() {
-    banner.classList.remove("hidden");
-  }
-
-  function dismiss() {
+  banner.classList.remove("hidden");
+  dismissBtn.addEventListener("click", () => {
     banner.classList.add("hidden");
     localStorage.setItem(DISMISS_KEY, "1");
-  }
-
-  dismissBtn.addEventListener("click", dismiss);
-
-  if (isIos) {
-    // Safari has no beforeinstallprompt event; show manual instructions.
-    bannerText.textContent = 'Installa MyPB: tocca Condividi, poi "Aggiungi a Home".';
-    installBtn.classList.add("hidden");
-    showBanner();
-    return;
-  }
-
-  let deferredPrompt = null;
-  window.addEventListener("beforeinstallprompt", (e) => {
-    e.preventDefault();
-    deferredPrompt = e;
-    showBanner();
   });
-
-  installBtn.addEventListener("click", async () => {
-    if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    await deferredPrompt.userChoice;
-    deferredPrompt = null;
-    dismiss();
-  });
-
-  window.addEventListener("appinstalled", dismiss);
 })();
 
 // ---- prices update status (footer) ----
